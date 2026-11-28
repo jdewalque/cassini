@@ -27,7 +27,9 @@ class DroneConfig:
     max_locate_s: float = 600.0
     use_map_matching: bool = True
     naive_gps: bool = False          # an ordinary drone that trusts GNSS
-    confirm_pass: bool = True        # overfly the estimate to photograph it
+    confirm_pass: bool = False       # overfly the estimate to photograph it (off: never approach)
+    survey_radius_m: float = 500.0   # the drone stays within this distance of home
+    max_circles: int = 8
     assumed_eirp_dbm: float = 10.0
 
 
@@ -102,6 +104,11 @@ class Drone:
         self.orbit_turned = 0.0
         self.prev_orbit_ang = None
         self.orbits_done = 0
+        self.circles = []
+        self.cur = None
+        self.mode = None
+        self.hop_to = None
+        self.sdr_on_circle = []
         self.locate_t0 = None
         self.confirm_photo = None
         self.match = {"ok": False, "score": 0.0}
@@ -346,29 +353,14 @@ class Drone:
 
         if self.phase == "TAKEOFF":
             if s.altitude_m > 0.9 * alt:
-                self.phase = "SEARCH"
-                self.log("Airborne. Navigating by camera + map, listening for GNSS on the SDR", "phase")
+                self._start_locate()
             return Command(self.last_cmd.heading_deg, 0.0, alt)
 
         # battery reserve: always keep enough to fly home
         reserve = home_d / V / 1800 * 100 + 12
-        if self.phase in ("SEARCH", "LOCATE", "CONFIRM") and s.battery_pct < reserve:
+        if self.phase in ("LOCATE", "CONFIRM") and s.battery_pct < reserve:
             self.phase = "RETURN"
             self.log("Battery reserve reached, flying home", "phase")
-
-        if self.phase == "SEARCH":
-            if self.spoofed or (self.est is not None and self.clock.n > 20):
-                self._start_locate()
-            elif len(self.recent_bearings) >= 5:
-                b = np.radians(self.recent_bearings)
-                mean = math.degrees(math.atan2(np.sin(b).mean(), np.cos(b).mean())) % 360
-                if self.last_rssi is not None and self.last_rssi > -60 and self.t > 60:
-                    self._start_locate()
-                return Command(mean, V, alt, note="flying up the SDR bearing")
-            else:
-                # no signal yet: expanding square around home
-                leg = int(self.t // 40)
-                return Command((leg * 90) % 360, V, alt, note="search pattern")
 
         if self.phase == "LOCATE":
             return self._locate(s)
@@ -397,59 +389,171 @@ class Drone:
 
         return Command(self.last_cmd.heading_deg, 0.0, 0.0, land=True)
 
+    # ------------------------------------------------------------------
+    # LOCATE: "circle and hop".  The drone does NOT know where the spoofer
+    # is.  It flies a small circle (25 m radius) wherever it happens to be:
+    # on a circle the range to the spoofer goes up and down once per lap, in
+    # phase with the direction of the spoofer, so the GNSS clock drift gives
+    # a bearing (and the SDR gives another).  Then it hops a few hundred
+    # metres sideways and circles again: two bearings cross -> position.
+    # Each next circle is placed where it shrinks the uncertainty most.
+    # ------------------------------------------------------------------
     def _start_locate(self):
-        cfg = self.cfg
         self.phase = "LOCATE"
         self.locate_t0 = self.t
+        self.circles = []
+        self._begin_circle()
+        self.log("Airborne. I do not know where the spoofer is: measurement circle 1 above home", "phase")
+
+    def _begin_circle(self):
+        cfg = self.cfg
+        k = max(1.0, cfg.res / 2)
+        R = 25.0 * k
+        h = math.radians(self.last_cmd.heading_deg)
+        right = np.array([math.cos(h), math.sin(h)])     # 90 deg clockwise of the heading
+        self.mode = "circle"
+        self.cur = {"n": len(self.circles) + 1, "c": self.kf.x + R * right, "r": R,
+                    "t0": self.t, "turned": 0.0, "prev_ang": None,
+                    "clock": None, "sdr": None, "seg": self.seg}
+        self.sdr_on_circle = []
+
+    def _finish_circle(self):
+        c = self.cur
+        # bearing from the GNSS clock drift: drift = beta1 + beta2 t - v . u
+        rows = [r for r in self.clock.rows if r[0] >= c["t0"] and r[7] == c["seg"]]
+        if len(rows) >= 12:
+            R = np.array(rows)
+            t = R[:, 0] - R[:, 0].mean()
+            A = np.stack([np.ones_like(t), t, -R[:, 3], -R[:, 4]], 1)
+            sol, *_ = np.linalg.lstsq(A, R[:, 6], rcond=None)
+            u = sol[2:]
+            res = R[:, 6] - A @ sol
+            n_u = float(np.hypot(*u))
+            if 0.3 < n_u < 1.5:
+                cov = np.linalg.inv(A.T @ A)[2:, 2:] * max(np.var(res), 0.05 ** 2)
+                sig = math.degrees(math.sqrt(np.trace(cov)) / n_u)
+                c["clock"] = {"b": math.degrees(math.atan2(u[0], -u[1])) % 360, "sigma": max(sig, 1.0)}
+        if len(self.sdr_on_circle) >= 8:
+            b = np.radians(self.sdr_on_circle)
+            # robust circular mean: drop the 20 % farthest from the first mean
+            m = math.atan2(np.sin(b).mean(), np.cos(b).mean())
+            d = np.abs((b - m + math.pi) % (2 * math.pi) - math.pi)
+            keep = d <= np.percentile(d, 80)
+            m = math.atan2(np.sin(b[keep]).mean(), np.cos(b[keep]).mean())
+            c["sdr"] = {"b": math.degrees(m) % 360, "sigma": 6.0 / math.sqrt(keep.sum()) + 2.0}
+        self.circles.append(c)
+        parts = []
+        if c["clock"]:
+            parts.append(f"GNSS clock says {c['clock']['b']:.0f} deg (+/- {c['clock']['sigma']:.0f})")
+        if c["sdr"]:
+            parts.append(f"radio says {c['sdr']['b']:.0f} deg")
+        self.log(f"Circle {c['n']} done: spoofer direction " + (", ".join(parts) or "not measured"), "estimate")
+
+    def _best_bearing(self, c):
+        if c["clock"] and c["sdr"]:
+            w1, w2 = 1 / c["clock"]["sigma"] ** 2, 1 / c["sdr"]["sigma"] ** 2
+            d = ((c["sdr"]["b"] - c["clock"]["b"] + 540) % 360) - 180
+            return (c["clock"]["b"] + d * w2 / (w1 + w2)) % 360
+        if c["clock"]:
+            return c["clock"]["b"]
+        if c["sdr"]:
+            return c["sdr"]["b"]
+        return None
+
+    def _next_hop(self):
+        """Choose where to fly the next circle, always within the survey
+        radius around home: the drone never goes towards the spoofer."""
+        cfg = self.cfg
+        k = max(1.0, cfg.res / 2)
+        Rs = cfg.survey_radius_m
+        W, H = self.map_size
+        m = cfg.frame_px * cfg.res
+        cands = [self.home.copy()]
+        for rr in (0.5 * Rs, Rs):
+            for a in np.radians(np.arange(0, 360, 30)):
+                cands.append(self.home + rr * np.array([math.sin(a), -math.cos(a)]))
+        cands = [q for q in cands if m < q[0] < W - m and m < q[1] < H - m
+                 and all(np.hypot(*(q - c["c"])) > 0.35 * Rs for c in self.circles)]
+        if not cands:
+            return None
+        pos = self.kf.x
         if self.est is not None:
-            c = self.est[0]
+            est, P = self.est
+            I0 = np.linalg.inv(P)
         else:
-            b = math.radians(np.median(self.recent_bearings) if self.recent_bearings else 0.0)
-            rssi = self.last_rssi if self.last_rssi is not None else -90.0
-            d = 10 ** ((cfg.assumed_eirp_dbm - 36.4 - rssi) / 20)
-            d = float(np.clip(d, 300, 3000)) * max(1.0, cfg.res / 2)
-            c = self.kf.x + d * np.array([math.sin(b), -math.cos(b)])
-        self.orbit_c = np.array(c, float)
-        dist = float(np.hypot(*(self.kf.x - self.orbit_c)))
-        self.orbit_r = float(np.clip(0.6 * dist, 2.5 * cfg.standoff_m, 3.5 * cfg.standoff_m))
-        self.orbit_turned = 0.0
-        self.prev_orbit_ang = None
-        self.log(f"Starting adaptive orbit, radius {self.orbit_r:.0f} m around the provisional estimate", "phase")
+            # only directions so far: a provisional point far along the
+            # measured bearing, to place the next circle across it
+            b = self._best_bearing(self.circles[-1]) if self.circles else None
+            if b is None and self.recent_bearings:
+                b = float(np.median(self.recent_bearings))
+            if b is None:
+                return cands[int(np.argmax([np.hypot(*(q - pos)) for q in cands]))]
+            bb = math.radians(b)
+            est = self.home + 2000.0 * k * np.array([math.sin(bb), -math.cos(bb)])
+            I0 = np.eye(2) * 1e-8
+        best, best_score = None, -1e18
+        for q in cands:
+            d = q - est
+            r = float(np.hypot(*d))
+            nvec = np.array([d[1], -d[0]]) / r            # across the line of sight
+            sig = math.radians(2.5)
+            I = I0 + np.outer(nvec, nvec) / (sig * r) ** 2
+            score = float(np.linalg.slogdet(I)[1]) - 0.002 * float(np.hypot(*(q - pos))) / k
+            if score > best_score:
+                best, best_score = q, score
+        return best
 
     def _locate(self, s) -> Command:
         cfg = self.cfg
         V = cfg.cruise_speed
-        # re-centre on the latest estimate when it is sharp enough
-        if self.est is not None:
-            a, b, _ = ellipse(self.est[1])
-            if a < 0.6 * self.orbit_r:
-                self.orbit_c = 0.85 * self.orbit_c + 0.15 * self.est[0]
-            done = (a < cfg.target_m and self.clock.n > 90 and self.bear.spread_deg() > 200)
-            if done or self.t - self.locate_t0 > cfg.max_locate_s:
-                why = "uncertainty target reached" if done else "time limit"
-                self.log(f"Spoofer located ({why}): 95 % ellipse {a:.0f} x {b:.0f} m", "estimate")
+        if self.mode == "hop" and (self.est is not None or len(self.circles) >= cfg.max_circles
+                                   or self.hop_to is None):
+            a, b = (ellipse(self.est[1])[:2] if self.est is not None else (float("inf"), float("inf")))
+            done = a < cfg.target_m and len(self.circles) >= 3
+            out = len(self.circles) >= cfg.max_circles or self.hop_to is None
+            if done or out or self.t - self.locate_t0 > cfg.max_locate_s:
+                why = "confidence target reached" if done else "survey finished"
+                if self.est is None:
+                    self.log("Survey finished without a position fix (signal too weak or never spoofed)", "alert")
+                    self.phase = "RETURN"
+                    return Command(self.last_cmd.heading_deg, V, cfg.cruise_alt)
+                dist = float(np.hypot(*(self.est[0] - self.home)))
+                self.log(f"Spoofer located after {len(self.circles)} circles ({why}): about {dist:.0f} m "
+                         f"from home, 95 % confidence ellipse {a:.0f} x {b:.0f} m. Flying home", "estimate")
                 self.phase = "CONFIRM" if cfg.confirm_pass else "RETURN"
                 return Command(self.last_cmd.heading_deg, V, cfg.cruise_alt)
-        rel = self.kf.x - self.orbit_c
-        r = float(np.hypot(*rel))
-        ang = math.atan2(rel[0], -rel[1])
-        if self.prev_orbit_ang is not None:
-            d = (ang - self.prev_orbit_ang + math.pi) % (2 * math.pi) - math.pi
-            self.orbit_turned += abs(d)
-        self.prev_orbit_ang = ang
-        if self.orbit_turned > 2 * math.pi:
-            # one full turn done: tighten the orbit (better geometry, stronger
-            # curvature of the range) as long as we stay outside the standoff
-            self.orbits_done += 1
-            self.orbit_turned = 0.0
-            new_r = max(cfg.standoff_m * 1.2, 0.7 * self.orbit_r)
-            if new_r < self.orbit_r - 1:
-                self.log(f"Orbit {self.orbits_done} complete, tightening to {new_r:.0f} m", "phase")
-            self.orbit_r = new_r
-        # tangent + radial correction (vector field guidance)
-        radial = np.array([math.sin(ang), -math.cos(ang)])
-        tangent = self.orbit_dir * np.array([-radial[1], radial[0]])
-        k = float(np.clip((r - self.orbit_r) / (0.3 * self.orbit_r), -1.5, 1.5))
-        v = tangent - k * radial
-        h = math.degrees(math.atan2(v[0], -v[1])) % 360
-        return Command(h, V, cfg.cruise_alt, note=f"orbit r={self.orbit_r:.0f} m")
+
+        if self.mode == "circle":
+            c = self.cur
+            if s.radio.detected and self.last_bearing_world is not None:
+                self.sdr_on_circle.append(self.last_bearing_world)
+            rel = self.kf.x - c["c"]
+            ang = math.atan2(rel[0], -rel[1])
+            if c["prev_ang"] is not None:
+                c["turned"] += abs((ang - c["prev_ang"] + math.pi) % (2 * math.pi) - math.pi)
+            c["prev_ang"] = ang
+            if c["turned"] > 2.1 * math.pi:
+                self._finish_circle()
+                self.mode = "hop"
+                self.hop_to = self._next_hop()
+                if self.hop_to is not None and len(self.circles) < cfg.max_circles:
+                    d = float(np.hypot(*(self.hop_to - self.kf.x)))
+                    self.log(f"Moving {d:.0f} m (still near home) to place circle {len(self.circles) + 1} "
+                             "where it best sharpens the estimate", "phase")
+                return Command(self.last_cmd.heading_deg, cfg.cruise_speed * 0.6, cfg.cruise_alt)
+            else:
+                r = float(np.hypot(*rel))
+                radial = np.array([math.sin(ang), -math.cos(ang)])
+                tangent = np.array([-radial[1], radial[0]])
+                kk = float(np.clip((r - c["r"]) / (0.5 * c["r"]), -1.2, 1.2))
+                v = tangent - kk * radial
+                h = math.degrees(math.atan2(v[0], -v[1])) % 360
+                k = max(1.0, cfg.res / 2)
+                return Command(h, 8.0 * k ** 0.6, cfg.cruise_alt, note=f"measurement circle {c['n']}")
+
+        if self.hop_to is None:
+            return Command(self.last_cmd.heading_deg, V * 0.5, cfg.cruise_alt)
+        h, d = self._heading_to(self.hop_to)
+        if d < max(15.0, 2 * cfg.res):
+            self._begin_circle()
+        return Command(h, V, cfg.cruise_alt, note=f"moving to circle {len(self.circles) + 1}")

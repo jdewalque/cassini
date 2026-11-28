@@ -20,6 +20,7 @@
     <button id="btn-run" class="primary">Start</button>
     <button id="btn-step" title="One second">Step</button>
     <button id="btn-reset">Reset</button>
+    <select id="lang" title="Caption language"><option value="fr">FR</option><option value="en">EN</option></select>
     <select id="speed" title="Simulation speed">
       <option value="1">x1</option><option value="5">x5</option><option value="10" selected>x10</option>
       <option value="25">x25</option><option value="60">x60</option>
@@ -30,13 +31,14 @@
   <section id="mapwrap">
     <canvas id="map"></canvas>
     <div id="hint"></div>
+    <div id="narration"></div>
     <div id="coords"></div>
     <div id="legend">
       <span><i style="background:var(--est)"></i>drone route, as the drone estimates it</span>
       <span><i style="background:var(--truth)"></i>true route (hidden from the drone)</span>
       <span><i style="background:var(--fake)"></i>what the GNSS receiver claims</span>
       <span><i style="background:var(--radio)"></i>SDR bearing / radio estimate</span>
-      <span><i style="background:var(--clock)"></i>GNSS clock estimate</span>
+      <span><i style="background:var(--clock)"></i>direction measured on a circle</span>
       <span><i style="background:var(--fused)"></i>fused spoofer estimate (95 %)</span>
       <span><i style="background:var(--loop)"></i>loop closure</span>
     </div>
@@ -52,7 +54,7 @@
       </div>
       <div class="row"><label>Spoofer reach</label><input id="capture" type="range" min="200" max="3000" step="50"><span id="capture-val"></span></div>
       <label class="chk"><input type="checkbox" id="opt-match" checked> Map matching (camera vs Copernicus map)</label>
-      <label class="chk"><input type="checkbox" id="opt-confirm" checked> Confirmation photo over the spoofer</label>
+      <label class="chk"><input type="checkbox" id="opt-confirm"> Fly over the estimate for a photo (approaches the spoofer)</label>
       <label class="chk"><input type="checkbox" id="opt-naive"> Ordinary drone that trusts its GPS (for comparison)</label>
       <div class="row"><label>Random seed</label><input id="seed" type="number" value="1" min="1" max="999"></div>
       <button id="apply" class="primary wide">Apply and reset</button>

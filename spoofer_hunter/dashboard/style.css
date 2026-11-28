@@ -61,3 +61,6 @@ summary { cursor: pointer; font-weight: 600; color: #cfd6de; margin-bottom: 6px;
   aside { border-left: none; }
   #legend { display: none; }
 }
+#narration { position: absolute; top: 12px; left: 12px; max-width: min(640px, calc(100% - 140px)); background: #0f1216e6;
+  border: 1px solid #2d3a46; border-left: 4px solid var(--accent); color: #eef3f7; padding: 10px 14px; border-radius: 6px;
+  font-size: 15px; line-height: 1.45; display: none; }

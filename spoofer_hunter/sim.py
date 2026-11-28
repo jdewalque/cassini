@@ -39,7 +39,7 @@ class Scenario:
     capture_radius_m: float | None = None
     use_map_matching: bool = True
     naive_gps: bool = False
-    confirm_pass: bool = True
+    confirm_pass: bool = False
     seed: int = 1
 
 
@@ -59,14 +59,14 @@ class Simulation:
         k = scale_for(T.res)
         self.home = tuple(sc.home) if sc.home else (0.22 * W, 0.78 * H)
         self.spoofer_xy = tuple(sc.spoofer) if sc.spoofer else (0.72 * W, 0.33 * H)
-        cap = sc.capture_radius_m or 900.0 * k
+        cap = sc.capture_radius_m or 2500.0 * k
         sp = SpooferConfig(*self.spoofer_xy, capture_radius_m=cap,
                            drag_speed_mps=2.5 * k, drag_heading_deg=230.0)
         self.world = World(T, WorldConfig(home=self.home, spoofer=sp, seed=sc.seed,
                                           wind_mps=(2.5 * k ** 0.5, -1.0 * k ** 0.5)))
         dcfg = DroneConfig(res=T.res, cruise_alt=120.0 * k ** 0.6,
                            cruise_speed=12.0 * k ** 0.6, standoff_m=150.0 * k,
-                           target_m=20.0 * k, use_map_matching=sc.use_map_matching,
+                           target_m=60.0 * k, survey_radius_m=800.0 * k, use_map_matching=sc.use_map_matching,
                            naive_gps=sc.naive_gps, confirm_pass=sc.confirm_pass)
         # the drone gets the reference map and its home, nothing else
         self.drone = Drone(self.world.reference, self.home, dcfg)
@@ -164,6 +164,12 @@ class Simulation:
                     "orbit": ({"x": float(d.orbit_c[0]), "y": float(d.orbit_c[1]), "r": d.orbit_r}
                               if d.orbit_c is not None and d.phase == "LOCATE" else None),
                     "has_confirm": d.confirm_photo is not None,
+                    "circles": [self._circle_json(c) for c in d.circles],
+                    "cur_circle": (self._circle_json(d.cur) if d.phase == "LOCATE" and d.mode == "circle" else None),
+                    "hop_to": (list(map(float, d.hop_to)) if d.phase == "LOCATE" and d.mode == "hop"
+                               and d.hop_to is not None else None),
+                    "survey_radius": d.cfg.survey_radius_m,
+                    "narration": self._narration(),
                     "mosaic_version": d.vision.version,
                     "cmd_note": d.last_cmd.note,
                 },
@@ -173,6 +179,62 @@ class Simulation:
                           "err_spoof": h["err_spoof"][::step], "err_gnss": h["err_gnss"][::step]},
             }
         return snap
+
+    def _circle_json(self, c):
+        d = self.drone
+        return {"n": c["n"], "x": float(c["c"][0]), "y": float(c["c"][1]), "r": c["r"],
+                "clock": c["clock"]["b"] if c.get("clock") else None,
+                "sdr": c["sdr"]["b"] if c.get("sdr") else None,
+                "best": d._best_bearing(c) if (c.get("clock") or c.get("sdr")) else None}
+
+    def _narration(self):
+        """Plain-language caption of what the drone is doing (FR and EN)."""
+        d = self.drone
+        if self.sc.naive_gps:
+            if d.phase in ("TAKEOFF",):
+                return {"fr": "COMPARAISON : un drone ordinaire qui croit son GPS. Même mission, même leurreur.",
+                        "en": "COMPARISON: an ordinary drone that trusts its GPS. Same mission, same spoofer."}
+            return {"fr": "Drone ordinaire : il croit être sur la ligne bleue, car il suit son GPS leurré. "
+                          "En réalité (pointillés blancs) il est emmené ailleurs : ses mesures et sa carte "
+                          "sont fausses, il ne trouve ni le leurreur ni sa maison.",
+                    "en": "Ordinary drone: it believes it is on the blue line because it follows its spoofed GPS. "
+                          "In reality (white dashes) it is dragged elsewhere: its measurements and map are wrong, "
+                          "it finds neither the spoofer nor home."}
+        n = len(d.circles)
+        if d.phase == "TAKEOFF":
+            return {"fr": "1. Décollage. Le drone se repère avec sa caméra et la carte Copernicus. "
+                          "Il ne sait PAS où est le leurreur.",
+                    "en": "1. Take-off. The drone navigates with its camera and the Copernicus map. "
+                          "It does NOT know where the spoofer is."}
+        if d.phase == "LOCATE" and d.mode == "circle":
+            return {"fr": f"2. Cercle de mesure n°{d.cur['n']} (25 m de rayon), près de la maison. En tournant, "
+                          "l'horloge GNSS et la radio donnent la DIRECTION du leurreur (rayons).",
+                    "en": f"2. Measurement circle #{d.cur['n']} (25 m radius), near home. While turning, the GNSS "
+                          "clock and the radio give the DIRECTION of the spoofer (rays)."}
+        if d.phase == "LOCATE":
+            extra = ("Les directions se croisent : position + ellipse de confiance (vert)." if d.est is not None
+                     else "Une direction ne suffit pas : il se décale pour mesurer sous un autre angle.")
+            extra_en = ("The directions cross: position + confidence ellipse (green)." if d.est is not None
+                        else "One direction is not enough: it moves sideways to measure from another angle.")
+            return {"fr": f"3. Déplacement vers le cercle n°{n + 1}, sans s'éloigner de la maison. " + extra,
+                    "en": f"3. Moving to circle #{n + 1}, staying near home. " + extra_en}
+        if d.phase in ("RETURN", "LAND"):
+            return {"fr": "4. Confiance suffisante : retour et atterrissage à la maison, toujours sans GPS. "
+                          "Le leurreur n'a jamais été approché.",
+                    "en": "4. Confidence reached: return and land at home, still without GPS. "
+                          "The spoofer was never approached."}
+        if d.phase == "CONFIRM":
+            return {"fr": "Option : survol de l'estimation pour photographier le leurreur.",
+                    "en": "Option: overflight of the estimate to photograph the spoofer."}
+        if d.phase == "DONE":
+            if d.est is not None:
+                a, b, _ = ellipse(d.est[1])
+                return {"fr": f"Terminé. Leurreur estimé avec une ellipse de confiance à 95 % de {a:.0f} x {b:.0f} m. "
+                              "Erreur réelle affichée à droite.",
+                        "en": f"Done. Spoofer estimated with a 95 % confidence ellipse of {a:.0f} x {b:.0f} m. "
+                              "True error shown on the right."}
+            return {"fr": "Terminé, sans estimation.", "en": "Done, no estimate."}
+        return {"fr": "", "en": ""}
 
     def map_png(self):
         return _png(Image.fromarray(self.terrain.rgb))

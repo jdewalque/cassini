@@ -13,26 +13,31 @@ The drone:
    **mosaic** over the map, which shows things the satellite map never saw
    (the spoofer's van, cars);
 4. notices that the GNSS position disagrees with the camera, which means **spoofing detected**;
-5. locates the spoofer with two independent methods:
-   - **GNSS clock**: all fake signals leave one antenna, so the receiver's clock
-     bias equals the distance to the spoofer plus a clock offset and drift.
-     Knowing its true position from the camera, the drone solves for the
-     spoofer position;
-   - **SDR direction finding**: bearings to the L1 signal, triangulated;
-6. flies an **adaptive orbit** around the latest estimate, re-centring it and
-   tightening the radius after each lap, until the 95 % ellipse is below 20 m;
-7. optionally overflies the estimate to take a **confirmation photo**, flies
-   home on vision only and lands on its pad.
+5. **never flies towards the spoofer** (it does not know where it is). It
+   stays within 800 m of home and flies **small measurement circles (25 m
+   radius)**. On a circle the distance to the spoofer goes up and down once
+   per lap, so the GNSS clock drift reveals the **direction** of the spoofer
+   (all fake signals leave one antenna). The SDR measures the same direction
+   by radio;
+6. after each circle it moves a few hundred metres, still near home, to the
+   spot where a new direction will best cross the previous ones; the
+   directions cross, which gives a position with a **95 % confidence ellipse**;
+7. when the ellipse is small enough (or after 8 circles) it flies home on
+   vision only and lands on its pad.
+
+An optional overflight of the estimate (to photograph the spoofer) exists in
+the dashboard; it is off by default because it means approaching the spoofer.
 
 ![Dashboard at the end of a mission](docs/demo-3-done.png)
 
-Demo video (48 s): [docs/demo-simulation.mp4](docs/demo-simulation.mp4). Home and
-spoofer are placed by clicking, a mission runs at x25, then the same scenario
-with an ordinary GPS-trusting drone.
+Demo video (92 s, captions in French): [docs/demo-simulation.mp4](docs/demo-simulation.mp4).
+Part 1: home and spoofer are placed by clicking, then the mission runs at x10
+with a caption for each step. Part 2 is a comparison: the same scenario with
+an ordinary drone that trusts its GPS.
 
-| Zoom on the mosaic: the spoofer's van appears in the drone's photos, not on the map | Ordinary drone trusting GPS: dragged away, its mosaic falls apart |
+| During the survey: circles 1 to 3 and their directions | Ordinary drone trusting GPS: dragged 3.6 km away |
 |---|---|
-| ![](docs/demo-4-mosaic-zoom.png) | ![](docs/demo-5-naive-gps.png) |
+| ![](docs/demo-2-survey.png) | ![](docs/demo-5-naive-gps.png) |
 
 ## Run it
 
@@ -48,11 +53,12 @@ python -m spoofer_hunter            # opens http://localhost:8000
 In the dashboard:
 
 * **Place home** / **Place spoofer**, then click on the map. The scenario resets.
-* **Spoofer reach** sets the radius inside which the receiver gets captured.
+* **Spoofer reach** sets the radius inside which the receiver gets captured (default 2.5 km, so home is inside it).
 * **Start**, with speed x1 to x60 (a mission lasts 7 to 12 simulated minutes).
 * Scroll to zoom, drag to pan, double-click to fit.
 * Tick **Ordinary drone that trusts its GPS** to compare with a normal drone: it
   is dragged hundreds of metres away and its mosaic falls apart.
+* The caption at the top left explains each step (FR / EN menu).
 * Untick **Map matching** to see odometry + loop closure alone (it drifts by
   tens of metres; loop closures pull it back).
 
@@ -103,16 +109,21 @@ tests/              unit tests + full mission test
 A test checks that `drone/` never imports `world/`: the onboard code only sees
 camera frames, compass, barometer, GNSS receiver output and SDR output.
 
-## Results (synthetic map, 14 random home/spoofer placements)
+## Results (synthetic map, 14 random placements, spoofer 1 to 2 km from home)
 
 | | |
 |---|---|
-| Missions completed and landed | 14 / 14, 6 to 9 simulated minutes |
-| Spoofer position error | median 8 m, worst 16 m (95 % ellipse about 19 x 10 m) |
-| Drone position error (camera + map) | about 1 m on average, 17 m worst moment |
-| Landing error on the home pad | under 1.5 m |
-| Same drone without map matching | about 28 m average drift, spoofer at about 31 m |
-| Ordinary drone that trusts GPS | hundreds of metres off (up to 2.5 km), spoofer wrong by 100 m to 1 km |
+| Missions completed and landed | 14 / 14, 4 to 11 simulated minutes |
+| Spoofer position error | median 26 m (about 2 % of the distance), worst 110 m |
+| Confidence ellipse | about 60 x 12 m, long along the line of sight; contains the truth in 12 of 14 runs |
+| Drone position error (camera + map) | about 1 m on average, 20 m worst moment |
+| Landing error on the home pad | about 2 m at most |
+| Ordinary drone that trusts GPS | dragged kilometres away, no estimate, does not get home |
+
+From near home the **direction** is very precise (1 to 3 degrees per circle)
+but the **distance** is less so, because all circles are seen from almost the same
+angle: hence the long, thin ellipse. A wider survey area, or a second drone or
+ground station a few km away, would shrink it.
 
 These numbers are **optimistic**. The camera and the map come from the same
 image (only light, noise and a few new objects differ), the ground is flat,

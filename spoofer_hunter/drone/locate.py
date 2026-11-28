@@ -128,7 +128,7 @@ class ClockRangeLocator:
                 best = out
         if best is None or not np.all(np.isfinite(best[1])):
             return None
-        if coverage_deg(data[1], data[2], best[0]) < 60.0:
+        if coverage_deg(data[1], data[2], best[0]) < 8.0:
             return None
         # floor: drone position error and clock random walk do not average out
         ps = float(np.median(data[8]))

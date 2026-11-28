@@ -101,7 +101,7 @@ function updatePanels() {
   // scenario controls (do not overwrite pending edits)
   if (!pending.capture_radius_m) {
     $("capture").value = s.scenario.capture_radius; $("capture-val").textContent = (s.scenario.capture_radius / 1000).toFixed(2) + " km";
-    $("capture").max = Math.round(Math.max(s.map.w, s.map.h) * 0.8);
+    $("capture").max = Math.round(Math.max(s.map.w, s.map.h) * 1.5);
   }
   if (!pending.touched) {
     $("opt-match").checked = s.scenario.use_map_matching;
@@ -126,6 +126,9 @@ function updatePanels() {
   } else if (!d.has_confirm && confirmShown) {
     $("confirm-box").hidden = true; confirmShown = false;
   }
+  const nar = d.narration && d.narration[$("lang").value];
+  $("narration").style.display = nar ? "block" : "none";
+  $("narration").textContent = nar || "";
   const eb = $("errorbox");
   if (s.error) { eb.hidden = false; eb.textContent = "Map not loaded: " + s.error; } else eb.hidden = true;
 }
@@ -253,12 +256,33 @@ function draw() {
     ctx.strokeStyle = C("--radio") + "bb"; ctx.lineWidth = 1.2;
     ctx.beginPath(); ctx.moveTo(X(d.x), Y(d.y)); ctx.lineTo(X(d.x + L * Math.sin(b)), Y(d.y - L * Math.cos(b))); ctx.stroke();
   }
+  // survey area around home: the drone never leaves it
+  ctx.beginPath(); ctx.arc(X(sc.home[0]), Y(sc.home[1]), d.survey_radius * view.scale, 0, 2 * Math.PI);
+  ctx.strokeStyle = "#ffd16688"; ctx.setLineDash([2, 6]); ctx.lineWidth = 1.2; ctx.stroke(); ctx.setLineDash([]);
+  // measurement circles and the directions measured on each
+  const L = 2 * Math.max(S.map.w, S.map.h);
+  const ray = (c, b, col, w) => {
+    if (b === null || b === undefined) return;
+    const a = b * Math.PI / 180;
+    ctx.strokeStyle = col; ctx.lineWidth = w;
+    ctx.beginPath(); ctx.moveTo(X(c.x), Y(c.y)); ctx.lineTo(X(c.x + L * Math.sin(a)), Y(c.y - L * Math.cos(a))); ctx.stroke();
+  };
+  for (const c of d.circles.concat(d.cur_circle ? [d.cur_circle] : [])) {
+    if (layers.est) ray(c, c.best, C("--clock") + "cc", 1.4);
+    ctx.beginPath(); ctx.arc(X(c.x), Y(c.y), Math.max(5, c.r * view.scale), 0, 2 * Math.PI);
+    ctx.strokeStyle = C("--clock"); ctx.lineWidth = 2; ctx.stroke();
+    ctx.fillStyle = "#fff"; ctx.font = "700 12px system-ui";
+    ctx.fillText(String(c.n), X(c.x) - 4, Y(c.y) - Math.max(5, c.r * view.scale) - 4);
+  }
+  if (d.hop_to) {
+    ctx.strokeStyle = "#ffffffaa"; ctx.setLineDash([4, 4]); ctx.lineWidth = 1.2;
+    ctx.beginPath(); ctx.moveTo(X(d.x), Y(d.y)); ctx.lineTo(X(d.hop_to[0]), Y(d.hop_to[1])); ctx.stroke(); ctx.setLineDash([]);
+    ctx.beginPath(); ctx.arc(X(d.hop_to[0]), Y(d.hop_to[1]), 4, 0, 7); ctx.stroke();
+  }
   house(sc.home[0], sc.home[1]);
   if (layers.truth) spooferIcon(sc.spoofer[0], sc.spoofer[1]);
   if (layers.est) {
-    ellipse(d.est_radio, C("--radio"), "");
-    ellipse(d.est_gnss, C("--clock"), "");
-    ellipse(d.est, C("--fused"), "estimate");
+    ellipse(d.est, C("--fused"), "estimate (95 %)");
   }
   if (layers.truth) droneIcon(S.truth.x, S.truth.y, S.truth.heading, "#ffffff", 6);
   droneIcon(d.x, d.y, S.truth.heading, C("--est"), 10);
@@ -376,6 +400,7 @@ $("map-select").onchange = (e) => { pending = {}; applyScenario({ map_id: e.targ
 $("btn-run").onclick = () => api("/api/control", { action: S && S.running ? "pause" : "start", speed: +$("speed").value });
 $("btn-step").onclick = () => api("/api/control", { action: "step" });
 $("btn-reset").onclick = async () => { await api("/api/control", { action: "reset" }); events = []; mosaicVer = -1; mosaicImg = null; };
+$("lang").onchange = () => updatePanels();
 $("speed").onchange = (e) => api("/api/control", { speed: +e.target.value });
 
 loadMaps().then(() => { resize(); poll(); });
