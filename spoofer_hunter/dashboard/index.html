@@ -1,0 +1,109 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Spoofer Hunter</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header>
+  <div class="brand">
+    <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><circle cx="12" cy="12" r="3" fill="none" stroke="currentColor" stroke-width="2"/><path d="M12 2v4M12 18v4M2 12h4M18 12h4" stroke="currentColor" stroke-width="2"/></svg>
+    <span>Spoofer Hunter</span><small>onboard software simulation</small>
+  </div>
+  <div id="phase" class="phase">TAKEOFF</div>
+  <div class="stat"><label>Mission time</label><b id="time">0 s</b></div>
+  <div class="stat"><label>Battery</label><b id="battery">100 %</b></div>
+  <div class="stat"><label>GNSS</label><b id="gnss-state">OK</b></div>
+  <div class="controls">
+    <button id="btn-run" class="primary">Start</button>
+    <button id="btn-step" title="One second">Step</button>
+    <button id="btn-reset">Reset</button>
+    <select id="speed" title="Simulation speed">
+      <option value="1">x1</option><option value="5">x5</option><option value="10" selected>x10</option>
+      <option value="25">x25</option><option value="60">x60</option>
+    </select>
+  </div>
+</header>
+<main>
+  <section id="mapwrap">
+    <canvas id="map"></canvas>
+    <div id="hint"></div>
+    <div id="coords"></div>
+    <div id="legend">
+      <span><i style="background:var(--est)"></i>drone route, as the drone estimates it</span>
+      <span><i style="background:var(--truth)"></i>true route (hidden from the drone)</span>
+      <span><i style="background:var(--fake)"></i>what the GNSS receiver claims</span>
+      <span><i style="background:var(--radio)"></i>SDR bearing / radio estimate</span>
+      <span><i style="background:var(--clock)"></i>GNSS clock estimate</span>
+      <span><i style="background:var(--fused)"></i>fused spoofer estimate (95 %)</span>
+      <span><i style="background:var(--loop)"></i>loop closure</span>
+    </div>
+    <div id="errorbox" hidden></div>
+  </section>
+  <aside>
+    <details open>
+      <summary>Scenario</summary>
+      <div class="row"><label>Map</label><select id="map-select"></select></div>
+      <div class="row btns">
+        <button id="place-home" class="mode">Place home</button>
+        <button id="place-spoofer" class="mode">Place spoofer</button>
+      </div>
+      <div class="row"><label>Spoofer reach</label><input id="capture" type="range" min="200" max="3000" step="50"><span id="capture-val"></span></div>
+      <label class="chk"><input type="checkbox" id="opt-match" checked> Map matching (camera vs Copernicus map)</label>
+      <label class="chk"><input type="checkbox" id="opt-confirm" checked> Confirmation photo over the spoofer</label>
+      <label class="chk"><input type="checkbox" id="opt-naive"> Ordinary drone that trusts its GPS (for comparison)</label>
+      <div class="row"><label>Random seed</label><input id="seed" type="number" value="1" min="1" max="999"></div>
+      <button id="apply" class="primary wide">Apply and reset</button>
+    </details>
+    <details open>
+      <summary>Layers</summary>
+      <div class="layers">
+        <label class="chk"><input type="checkbox" data-layer="base" checked> Reference map</label>
+        <label class="chk"><input type="checkbox" data-layer="mosaic" checked> Photo mosaic</label>
+        <label class="chk"><input type="checkbox" data-layer="truth" checked> Ground truth</label>
+        <label class="chk"><input type="checkbox" data-layer="gnss" checked> GNSS claims</label>
+        <label class="chk"><input type="checkbox" data-layer="bearing" checked> SDR bearing</label>
+        <label class="chk"><input type="checkbox" data-layer="est" checked> Estimates</label>
+        <label class="chk"><input type="checkbox" data-layer="loops" checked> Loop closures</label>
+        <label class="chk"><input type="checkbox" data-layer="follow"> Follow drone</label>
+      </div>
+    </details>
+    <details open>
+      <summary>Onboard camera</summary>
+      <div class="cam">
+        <img id="frame" alt="Latest downward camera frame" width="160" height="160">
+        <div class="camstats">
+          <div><label>Map match</label><b id="match">-</b></div>
+          <div><label>Odometry</label><b id="vo">-</b></div>
+          <div><label>Photos / keyframes</label><b id="frames">-</b></div>
+          <div><label>Loop closures</label><b id="loops">-</b></div>
+          <div><label>Doing</label><b id="note">-</b></div>
+        </div>
+      </div>
+    </details>
+    <details open>
+      <summary>Errors (scored against the hidden truth)</summary>
+      <div class="kpis">
+        <div><label>Drone position</label><b id="k-nav">-</b></div>
+        <div><label>GNSS receiver</label><b id="k-gnss">-</b></div>
+        <div><label>Spoofer estimate</label><b id="k-spoof">-</b></div>
+        <div><label>95 % ellipse</label><b id="k-ell">-</b></div>
+      </div>
+      <canvas id="chart" height="150"></canvas>
+      <div class="chart-legend"><span><i style="background:var(--est)"></i>drone position error</span><span><i style="background:var(--fake)"></i>GNSS error</span><span><i style="background:var(--fused)"></i>spoofer estimate error</span></div>
+    </details>
+    <details open id="confirm-box" hidden>
+      <summary>Confirmation photo</summary>
+      <img id="confirm" alt="Photo taken over the estimated spoofer position" width="192" height="192">
+    </details>
+    <details open>
+      <summary>Onboard log</summary>
+      <ol id="log"></ol>
+    </details>
+  </aside>
+</main>
+<script src="app.js"></script>
+</body>
+</html>
