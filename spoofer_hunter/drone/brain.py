@@ -30,7 +30,8 @@ class DroneConfig:
     confirm_pass: bool = False       # overfly the estimate to photograph it (off: never approach)
     circle_radius_m: float = 110.0   # report: 100-120 m circles (~60 s at 12 m/s)
     hop_m: float = 1500.0            # report: second circle 1-2 km across the first bearing
-    safety_m: float = 500.0          # report: never closer than 500 m to the estimate
+    safety_m: float = 500.0          # report: never closer than 500 m to the estimate (whole
+                                     # circle included); adjustable from the dashboard
     max_circles: int = 4             # report: 2 circles, a 3rd only if the ellipse is > 50 m
     assumed_eirp_dbm: float = 10.0
 
@@ -253,6 +254,7 @@ class Drone:
         # ---- 8. decide (the plan is a ground velocity; correct it for wind)
         cmd = self._plan(s, dt)
         cmd = self._geofence(cmd)
+        cmd = self._keep_away(cmd)
         if flying and not cmd.land or (cmd.land and s.altitude_m > 0.8):
             h = math.radians(cmd.heading_deg)
             g = cmd.speed_mps * np.array([math.sin(h), -math.cos(h)])
@@ -278,6 +280,43 @@ class Drone:
         v = np.array([math.sin(h), -math.cos(h)]) + 3 * push / m
         cmd.heading_deg = math.degrees(math.atan2(v[0], -v[1])) % 360
         cmd.note = (cmd.note + " + geofence").strip(" +")
+        return cmd
+
+    def _keep_away(self, cmd):
+        """Never fly closer than safety_m to the current spoofer estimate:
+        the inward part of the commanded direction is removed (the drone slides
+        along the safety ring instead). Only the ESTIMATE is known on board, so
+        the true closest approach is safety_m minus the estimate error. If home
+        itself is inside the ring, the drone is allowed back in to land."""
+        # the estimate is only trusted once two circles have crossed their
+        # bearings (report step 6); before that the drone cannot know
+        if (self.est is None or cmd.land or len(self.circles) < 2
+                or self.phase not in ("LOCATE", "RETURN", "CONFIRM")):
+            return cmd
+        S = self.cfg.safety_m
+        est = self.est[0]
+        if self.phase in ("RETURN", "CONFIRM") and np.hypot(*(self.home - est)) < S:
+            return cmd
+        d = self.kf.x - est
+        r = float(np.hypot(*d))
+        margin = 30.0
+        if r > S + margin or r < 1e-6:
+            return cmd
+        u = d / r
+        h = math.radians(cmd.heading_deg)
+        v = np.array([math.sin(h), -math.cos(h)])
+        inward = float(v @ u)
+        if inward >= 0 and r >= S:
+            return cmd
+        # keep the tangential part, push out harder the deeper we are
+        t = v - min(inward, 0.0) * u
+        push = max(0.0, (S + margin - r) / margin)
+        v = t + push * u
+        if np.hypot(*v) < 1e-6:
+            v = np.array([-u[1], u[0]])
+        cmd.heading_deg = math.degrees(math.atan2(v[0], -v[1])) % 360
+        self.closest_est = min(getattr(self, "closest_est", 1e18), r)
+        cmd.note = (cmd.note + " + keep-away").strip(" +")
         return cmd
 
     def _t_of(self, idx):
@@ -506,6 +545,7 @@ class Drone:
         m = cfg.frame_px * cfg.res + cfg.circle_radius_m * k
         inside = lambda q: m < q[0] < W - m and m < q[1] < H - m
         pos = self.kf.x
+        R = cfg.circle_radius_m * k     # the whole circle stays outside the ring
         if len(self.circles) == 1 or self.est is None:
             b = self._best_bearing(self.circles[-1])
             if b is None and self.recent_bearings:
@@ -535,7 +575,7 @@ class Drone:
         est, P = self.est
         I0 = np.linalg.inv(P)
         best, best_score = None, -1e18
-        for rr in (cfg.safety_m * k, 1.4 * cfg.safety_m * k):
+        for rr in (cfg.safety_m + R + 20, 1.4 * cfg.safety_m + R):
             for a in np.radians(np.arange(0, 360, 15)):
                 q = est + rr * np.array([math.sin(a), -math.cos(a)])
                 if not inside(q) or any(np.hypot(*(q - c["c"])) < 400 * k for c in self.circles):

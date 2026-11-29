@@ -41,6 +41,7 @@ class Scenario:
     naive_gps: bool = False
     confirm_pass: bool = False
     seed: int = 1
+    min_distance_m: float = 500.0      # never closer than this to the spoofer ESTIMATE
 
 
 def scale_for(res: float) -> float:
@@ -67,7 +68,8 @@ class Simulation:
         dcfg = DroneConfig(res=T.res, cruise_alt=120.0 * k ** 0.6,
                            cruise_speed=12.0 * k ** 0.6, standoff_m=150.0 * k,
                            target_m=50.0 * k, use_map_matching=sc.use_map_matching,
-                           naive_gps=sc.naive_gps, confirm_pass=sc.confirm_pass)
+                           naive_gps=sc.naive_gps, confirm_pass=sc.confirm_pass,
+                           safety_m=float(sc.min_distance_m))
         # the drone gets the reference map and its home, nothing else
         self.drone = Drone(self.world.reference, self.home, dcfg)
         self.k = k
@@ -75,6 +77,7 @@ class Simulation:
         self.lock = threading.Lock()
         self.done = False
         self.last_frame = None
+        self.closest_m = float("inf")
 
     def step(self):
         if self.done:
@@ -88,6 +91,7 @@ class Simulation:
             h = self.hist
             h["t"].append(s.t)
             h["true"].append((tx, ty))
+            self.closest_m = min(self.closest_m, math.hypot(tx - self.spoofer_xy[0], ty - self.spoofer_xy[1]))
             h["gnss"].append((s.gnss.x, s.gnss.y) if s.gnss else None)
             h["err_pos"].append(math.hypot(d.kf.x[0] - tx, d.kf.x[1] - ty))
             h["err_gnss"].append(math.hypot(s.gnss.x - tx, s.gnss.y - ty) if s.gnss else None)
@@ -111,6 +115,10 @@ class Simulation:
                "max_nav_error_m": max(self.hist["err_pos"]) if self.hist["err_pos"] else None,
                "mean_nav_error_m": float(np.mean(self.hist["err_pos"])) if self.hist["err_pos"] else None,
                "loop_closures": len(d.loops)}
+        if self.hist["true"]:
+            tr = np.asarray(self.hist["true"])
+            out["closest_approach_m"] = float(np.min(np.hypot(tr[:, 0] - self.spoofer_xy[0],
+                                                              tr[:, 1] - self.spoofer_xy[1])))
         if d.est is not None:
             a, b, _ = ellipse(d.est[1])
             out["spoofer_error_m"] = math.hypot(d.est[0][0] - self.spoofer_xy[0], d.est[0][1] - self.spoofer_xy[1])
@@ -141,8 +149,10 @@ class Simulation:
                 "scenario": {"home": self.home, "spoofer": self.spoofer_xy,
                              "capture_radius": w.cfg.spoofer.capture_radius_m,
                              "use_map_matching": self.sc.use_map_matching,
-                             "naive_gps": self.sc.naive_gps, "confirm_pass": self.sc.confirm_pass},
+                             "naive_gps": self.sc.naive_gps, "confirm_pass": self.sc.confirm_pass,
+                             "min_distance_m": self.sc.min_distance_m},
                 "truth": {"x": w.x, "y": w.y, "alt": w.alt, "heading": w.heading,
+                          "closest_m": (self.closest_m if self.closest_m < 1e9 else None),
                           "captured": w.gnss.captured,
                           "route": h["true"][::step] + h["true"][-1:]},
                 "gnss_trail": [g for g in h["gnss"][-240::2] if g is not None],
@@ -169,7 +179,7 @@ class Simulation:
                     "hop_to": (list(map(float, d.hop_to)) if d.phase == "LOCATE" and d.mode == "hop"
                                and d.hop_to is not None else None),
                     "report": d.report,
-                    "safety": d.cfg.safety_m * max(1.0, d.cfg.res / 2),
+                    "safety": d.cfg.safety_m,
                     "narration": self._narration(),
                     "mosaic_version": d.vision.version,
                     "cmd_note": d.last_cmd.note,

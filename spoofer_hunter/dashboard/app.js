@@ -98,10 +98,14 @@ function updatePanels() {
   $("k-gnss").style.color = d.spoofed ? C("--fake") : "";
   $("k-spoof").textContent = fmt(n ? ch.err_spoof[n - 1] : null, 1);
   $("k-ell").textContent = d.est ? d.est.a.toFixed(0) + " x " + d.est.b.toFixed(0) + " m" : "-";
+  $("k-closest").textContent = s.truth.closest_m != null ? Math.round(s.truth.closest_m) + " m" : "-";
   // scenario controls (do not overwrite pending edits)
   if (!pending.capture_radius_m) {
     $("capture").value = s.scenario.capture_radius; $("capture-val").textContent = (s.scenario.capture_radius / 1000).toFixed(2) + " km";
     $("capture").max = Math.round(Math.max(s.map.w, s.map.h) * 1.5);
+  }
+  if (!pending.min_distance_m && s.scenario.min_distance_m) {
+    $("mindist").value = s.scenario.min_distance_m; $("mindist-val").textContent = Math.round(s.scenario.min_distance_m) + " m";
   }
   if (!pending.touched) {
     $("opt-match").checked = s.scenario.use_map_matching;
@@ -284,6 +288,8 @@ function draw() {
   if (d.est && d.est.a < 1500) {
     ctx.beginPath(); ctx.arc(X(d.est.x), Y(d.est.y), d.safety * view.scale, 0, 2 * Math.PI);
     ctx.strokeStyle = "#ffd16688"; ctx.setLineDash([2, 6]); ctx.lineWidth = 1.2; ctx.stroke(); ctx.setLineDash([]);
+    ctx.fillStyle = "#ffd166cc"; ctx.font = "11px system-ui";
+    ctx.fillText("min. " + Math.round(d.safety) + " m", X(d.est.x) + 4, Y(d.est.y - d.safety) - 4);
   }
   // measurement circles and the directions measured on each
   const L = 2 * Math.max(S.map.w, S.map.h);
@@ -405,6 +411,7 @@ function setPlacing(what) {
 $("place-home").onclick = () => setPlacing(placing === "home" ? null : "home");
 $("place-spoofer").onclick = () => setPlacing(placing === "spoofer" ? null : "spoofer");
 $("capture").oninput = (e) => { pending.capture_radius_m = +e.target.value; $("capture-val").textContent = (e.target.value / 1000).toFixed(2) + " km"; };
+$("mindist").oninput = (e) => { pending.min_distance_m = +e.target.value; $("mindist-val").textContent = e.target.value + " m"; };
 for (const id of ["opt-match", "opt-naive", "opt-confirm"]) $(id).onchange = () => { pending.touched = true; };
 
 async function applyScenario(extra) {

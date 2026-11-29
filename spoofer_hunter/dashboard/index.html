@@ -53,6 +53,7 @@
         <button id="place-spoofer" class="mode">Place spoofer</button>
       </div>
       <div class="row"><label>Spoofer reach</label><input id="capture" type="range" min="200" max="3000" step="50"><span id="capture-val"></span></div>
+      <div class="row" title="The drone never flies closer than this to its ESTIMATE of the spoofer (report: 500 m). Before the first estimate (circles 1 and 2) it cannot know."><label>Min. distance to spoofer</label><input id="mindist" type="range" min="150" max="3000" step="50" value="500"><span id="mindist-val">500 m</span></div>
       <label class="chk"><input type="checkbox" id="opt-match" checked> Map matching (camera vs Copernicus map)</label>
       <label class="chk"><input type="checkbox" id="opt-confirm"> Fly over the estimate for a photo (approaches the spoofer)</label>
       <label class="chk"><input type="checkbox" id="opt-naive"> Ordinary drone that trusts its GPS (for comparison)</label>
@@ -92,6 +93,7 @@
         <div><label>GNSS receiver</label><b id="k-gnss">-</b></div>
         <div><label>Spoofer estimate</label><b id="k-spoof">-</b></div>
         <div><label>95 % ellipse</label><b id="k-ell">-</b></div>
+        <div title="Closest the drone actually came to the real spoofer"><label>Closest to spoofer</label><b id="k-closest">-</b></div>
       </div>
       <canvas id="chart" height="150"></canvas>
       <div class="chart-legend"><span><i style="background:var(--est)"></i>drone position error</span><span><i style="background:var(--fake)"></i>GNSS error</span><span><i style="background:var(--fused)"></i>spoofer estimate error</span></div>

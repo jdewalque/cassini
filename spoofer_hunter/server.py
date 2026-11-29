@@ -159,6 +159,8 @@ class Handler(BaseHTTPRequestHandler):
                 naive_gps=bool(data.get("naive_gps", cur.naive_gps)),
                 confirm_pass=bool(data.get("confirm_pass", cur.confirm_pass)),
                 seed=int(data.get("seed", cur.seed)),
+                min_distance_m=float(max(150.0, min(5000.0, float(data.get("min_distance_m",
+                                                                            cur.min_distance_m))))),
             )
             ok = R.load(sc)
             return self._send(200 if ok else 400, {"ok": ok, "error": R.error})

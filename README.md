@@ -31,6 +31,29 @@ The drone:
    the authorities** (position, ellipse, type of attack, fake position
    broadcast, estimated transmit power, time).
 
+**Minimum distance to the spoofer** (dashboard slider, `--min-distance` on the
+command line, default 500 m as in the report): once two circles have crossed
+their bearings, the drone never flies closer than this to its *estimate*: the
+3rd/4th circles are placed so that the whole circle stays outside, and a
+keep-away guard makes it slide along the ring instead of crossing it (also on
+the way home, unless home itself is inside the ring). The "Closest to spoofer"
+box shows how close it really came. Measured on 5 placements:
+
+| Setting | Real closest approach |
+|---|---|
+| 300 m | 298 to 358 m |
+| 500 m | 461 to 533 m |
+| 1000 m | 950 to 1128 m |
+| 2000 m | 1861 to 2641 m |
+
+It can go a little below the setting because it only knows the estimate
+(error 20 to 90 m). Before the 2nd circle it does not know where the spoofer
+is, so circles 1 and 2 are not limited: if home or the 2nd circle is close to
+the spoofer, so is the drone. Spoofer error stays 17 to 89 m for all settings;
+a large distance gives a smaller angle between circles, so slightly larger ellipses.
+(Before this setting the 3rd circle was centred 500 m from the estimate, so the
+drone actually came within about 300 m.)
+
 An optional overflight of the estimate (to photograph the spoofer) exists in
 the dashboard; it is off by default because it means approaching the spoofer.
 

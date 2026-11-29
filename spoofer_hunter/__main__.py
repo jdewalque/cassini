@@ -25,6 +25,8 @@ def main():
     p.add_argument("--no-map-matching", action="store_true", help="odometry + loop closure only")
     p.add_argument("--naive-gps", action="store_true", help="an ordinary drone that trusts GNSS")
     p.add_argument("--seed", type=int, default=1)
+    p.add_argument("--min-distance", type=float, default=500.0,
+                   help="never fly closer than this (m) to the spoofer estimate")
     a = p.parse_args()
     if not a.headless:
         from .server import serve
@@ -33,7 +35,7 @@ def main():
     sc = Scenario(map_id=a.map, home=tuple(a.home) if a.home else None,
                   spoofer=tuple(a.spoofer) if a.spoofer else None,
                   capture_radius_m=a.capture_radius, use_map_matching=not a.no_map_matching,
-                  naive_gps=a.naive_gps, seed=a.seed)
+                  naive_gps=a.naive_gps, seed=a.seed, min_distance_m=a.min_distance)
     try:
         sim = Simulation(sc)
     except MapError as e:
