@@ -111,6 +111,7 @@ function updatePanels() {
     $("opt-match").checked = s.scenario.use_map_matching;
     $("opt-naive").checked = s.scenario.naive_gps;
     $("opt-confirm").checked = s.scenario.confirm_pass;
+    $("opt-radio").checked = s.scenario.use_radio !== false;
   }
   // log
   const log = $("log");
@@ -412,13 +413,14 @@ $("place-home").onclick = () => setPlacing(placing === "home" ? null : "home");
 $("place-spoofer").onclick = () => setPlacing(placing === "spoofer" ? null : "spoofer");
 $("capture").oninput = (e) => { pending.capture_radius_m = +e.target.value; $("capture-val").textContent = (e.target.value / 1000).toFixed(2) + " km"; };
 $("mindist").oninput = (e) => { pending.min_distance_m = +e.target.value; $("mindist-val").textContent = e.target.value + " m"; };
-for (const id of ["opt-match", "opt-naive", "opt-confirm"]) $(id).onchange = () => { pending.touched = true; };
+for (const id of ["opt-match", "opt-naive", "opt-confirm", "opt-radio"]) $(id).onchange = () => { pending.touched = true; };
 
 async function applyScenario(extra) {
   const body = Object.assign({
     use_map_matching: $("opt-match").checked,
     naive_gps: $("opt-naive").checked,
     confirm_pass: $("opt-confirm").checked,
+    use_radio: $("opt-radio").checked,
     seed: +$("seed").value || 1,
   }, pending, extra || {});
   delete body.touched;

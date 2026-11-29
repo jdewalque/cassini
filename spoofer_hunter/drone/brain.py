@@ -7,11 +7,11 @@ spoofer (the simulator keeps those to score it).
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 import numpy as np
 
-from ..interface import Command, Sensors
+from ..interface import Command, RadioReading, Sensors
 from .locate import BearingLocator, ClockRangeLocator, ellipse, fuse
 from .vision import VisualNav
 
@@ -32,7 +32,8 @@ class DroneConfig:
     hop_m: float = 1500.0            # report: second circle 1-2 km across the first bearing
     safety_m: float = 500.0          # report: never closer than 500 m to the estimate (whole
                                      # circle included); adjustable from the dashboard
-    max_circles: int = 4             # report: 2 circles, a 3rd only if the ellipse is > 50 m
+    max_circles: int = 4
+    use_radio: bool = True           # False: no SDR on board, GNSS clock only             # report: 2 circles, a 3rd only if the ellipse is > 50 m
     assumed_eirp_dbm: float = 10.0
 
 
@@ -130,6 +131,8 @@ class Drone:
 
     # ------------------------------------------------------------------ main
     def step(self, s: Sensors, dt: float) -> Command:
+        if not self.cfg.use_radio:
+            s = replace(s, radio=RadioReading(False, -200.0, 0.0))   # no SDR fitted
         self.t = s.t
         cfg = self.cfg
         flying = s.altitude_m > 3.0

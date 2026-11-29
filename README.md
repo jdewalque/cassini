@@ -57,6 +57,15 @@ a large distance gives a smaller angle between circles, so slightly larger ellip
 (Before this setting the 3rd circle was centred 500 m from the estimate, so the
 drone actually came within about 300 m.)
 
+**Without the radio** (untick *Radio direction finder (SDR) on board*, or
+`--no-radio`): the drone uses only the clock of its GNSS receiver. Inside the
+spoofed zone this is enough: on 12 runs the error is 21 m median (73 m worst)
+against 35 m (105 m) with the radio, because the SDR bearings (6 degrees noise,
+multipath) add little to the clock (about 1 degree per circle). On the 17 km
+Sentinel-2 map: 13 m without radio, 10 m with. But if home is outside the
+spoofed zone, the drone without radio hears nothing and reports no position
+fix: the radio is what lets it find the zone from outside.
+
 An optional overflight of the estimate (to photograph the spoofer) exists in
 the dashboard; it is off by default because it means approaching the spoofer.
 

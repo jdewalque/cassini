@@ -41,7 +41,8 @@ class Scenario:
     naive_gps: bool = False
     confirm_pass: bool = False
     seed: int = 1
-    min_distance_m: float = 500.0      # never closer than this to the spoofer ESTIMATE
+    min_distance_m: float = 500.0
+    use_radio: bool = True             # False: drone without SDR (GNSS clock only)      # never closer than this to the spoofer ESTIMATE
 
 
 def scale_for(res: float) -> float:
@@ -69,7 +70,7 @@ class Simulation:
                            cruise_speed=12.0 * k ** 0.6, standoff_m=150.0 * k,
                            target_m=50.0 * k, max_locate_s=600.0 * k ** 0.4, use_map_matching=sc.use_map_matching,
                            naive_gps=sc.naive_gps, confirm_pass=sc.confirm_pass,
-                           safety_m=float(sc.min_distance_m))
+                           safety_m=float(sc.min_distance_m), use_radio=sc.use_radio)
         # the drone gets the reference map and its home, nothing else
         self.drone = Drone(self.world.reference, self.home, dcfg)
         self.k = k
@@ -150,7 +151,8 @@ class Simulation:
                              "capture_radius": w.cfg.spoofer.capture_radius_m,
                              "use_map_matching": self.sc.use_map_matching,
                              "naive_gps": self.sc.naive_gps, "confirm_pass": self.sc.confirm_pass,
-                             "min_distance_m": self.sc.min_distance_m},
+                             "min_distance_m": self.sc.min_distance_m,
+                             "use_radio": self.sc.use_radio},
                 "truth": {"x": w.x, "y": w.y, "alt": w.alt, "heading": w.heading,
                           "closest_m": (self.closest_m if self.closest_m < 1e9 else None),
                           "captured": w.gnss.captured,

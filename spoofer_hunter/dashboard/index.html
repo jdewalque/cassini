@@ -55,6 +55,7 @@
       <div class="row"><label>Spoofer reach</label><input id="capture" type="range" min="200" max="3000" step="50"><span id="capture-val"></span></div>
       <div class="row" title="The drone never flies closer than this to its ESTIMATE of the spoofer (report: 500 m). Before the first estimate (circles 1 and 2) it cannot know."><label>Min. distance to spoofer</label><input id="mindist" type="range" min="150" max="3000" step="50" value="500"><span id="mindist-val">500 m</span></div>
       <label class="chk"><input type="checkbox" id="opt-match" checked> Map matching (camera vs Copernicus map)</label>
+      <label class="chk"><input type="checkbox" id="opt-radio" checked> Radio direction finder (SDR) on board</label>
       <label class="chk"><input type="checkbox" id="opt-confirm"> Fly over the estimate for a photo (approaches the spoofer)</label>
       <label class="chk"><input type="checkbox" id="opt-naive"> Ordinary drone that trusts its GPS (for comparison)</label>
       <div class="row"><label>Random seed</label><input id="seed" type="number" value="1" min="1" max="999"></div>

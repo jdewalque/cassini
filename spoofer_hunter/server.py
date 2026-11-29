@@ -158,6 +158,7 @@ class Handler(BaseHTTPRequestHandler):
                 use_map_matching=bool(data.get("use_map_matching", cur.use_map_matching)),
                 naive_gps=bool(data.get("naive_gps", cur.naive_gps)),
                 confirm_pass=bool(data.get("confirm_pass", cur.confirm_pass)),
+                use_radio=bool(data.get("use_radio", cur.use_radio)),
                 seed=int(data.get("seed", cur.seed)),
                 min_distance_m=float(max(150.0, min(5000.0, float(data.get("min_distance_m",
                                                                             cur.min_distance_m))))),
