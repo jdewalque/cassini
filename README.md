@@ -12,30 +12,36 @@ The drone:
    already flew over (**loop closure**) and paints every photo into a
    **mosaic** over the map, which shows things the satellite map never saw
    (the spoofer's van, cars);
-4. notices that the GNSS position disagrees with the camera, which means **spoofing detected**;
-5. **never flies towards the spoofer** (it does not know where it is). It
-   stays within 800 m of home and flies **small measurement circles (25 m
-   radius)**. On a circle the distance to the spoofer goes up and down once
-   per lap, so the GNSS clock drift reveals the **direction** of the spoofer
-   (all fake signals leave one antenna). The SDR measures the same direction
-   by radio;
-6. after each circle it moves a few hundred metres, still near home, to the
-   spot where a new direction will best cross the previous ones; the
-   directions cross, which gives a position with a **95 % confidence ellipse**;
-7. when the ellipse is small enough (or after 8 circles) it flies home on
-   vision only and lands on its pad.
+4. notices that the GNSS position disagrees with the camera by more than
+   50 m (and that all satellites have the same C/N0): **spoofing detected**;
+5. follows the 7-step pipeline of the project report *Chasseur de leurres
+   GNSS* (it does not know where the spoofer is):
+   - **circle 1** (110 m radius, about 1 min): on a circle the distance to the
+     spoofer goes up and down once per lap, so the receiver's clock drift
+     oscillates and its phase gives the **direction** of the spoofer (linear
+     least squares with an affine clock drift, report section 2). The SDR
+     measures the same direction by radio;
+   - **circle 2**, 1.5 km perpendicular to that direction: the two
+     directions cross, giving a first position;
+   - **refinement**: Gauss-Newton on all clock bias and drift data plus the SDR
+     bearings, with a 95 % ellipse (section 3). If the ellipse is over 50 m, a
+     3rd (and at most a 4th) circle closer to the estimate, but **never within
+     500 m** of it;
+6. flies home on vision only, lands on its pad and writes the **report for
+   the authorities** (position, ellipse, type of attack, fake position
+   broadcast, estimated transmit power, time).
 
 An optional overflight of the estimate (to photograph the spoofer) exists in
 the dashboard; it is off by default because it means approaching the spoofer.
 
 ![Dashboard at the end of a mission](docs/demo-3-done.png)
 
-Demo video (92 s, captions in French): [docs/demo-simulation.mp4](docs/demo-simulation.mp4).
+Demo video (captions in French, one per pipeline step): [docs/demo-simulation.mp4](docs/demo-simulation.mp4).
 Part 1: home and spoofer are placed by clicking, then the mission runs at x10
-with a caption for each step. Part 2 is a comparison: the same scenario with
+with a caption for each step of the report. Part 2 is a comparison: the same scenario with
 an ordinary drone that trusts its GPS.
 
-| During the survey: circles 1 to 3 and their directions | Ordinary drone trusting GPS: dragged 3.6 km away |
+| During the mission: measurement circles and their directions | Ordinary drone trusting GPS: dragged away |
 |---|---|
 | ![](docs/demo-2-survey.png) | ![](docs/demo-5-naive-gps.png) |
 
@@ -53,7 +59,7 @@ python -m spoofer_hunter            # opens http://localhost:8000
 In the dashboard:
 
 * **Place home** / **Place spoofer**, then click on the map. The scenario resets.
-* **Spoofer reach** sets the radius inside which the receiver gets captured (default 2.5 km, so home is inside it).
+* **Spoofer reach** sets the radius inside which the receiver gets captured (default 3.5 km, so home is inside it).
 * **Start**, with speed x1 to x60 (a mission lasts 7 to 12 simulated minutes).
 * Scroll to zoom, drag to pan, double-click to fit.
 * Tick **Ordinary drone that trusts its GPS** to compare with a normal drone: it
@@ -109,21 +115,27 @@ tests/              unit tests + full mission test
 A test checks that `drone/` never imports `world/`: the onboard code only sees
 camera frames, compass, barometer, GNSS receiver output and SDR output.
 
-## Results (synthetic map, 14 random placements, spoofer 1 to 2 km from home)
+## Results (synthetic 4.8 km map, 14 random placements, spoofer 2 to 3.4 km from home)
 
 | | |
 |---|---|
-| Missions completed and landed | 14 / 14, 4 to 11 simulated minutes |
-| Spoofer position error | median 26 m (about 2 % of the distance), worst 110 m |
-| Confidence ellipse | about 60 x 12 m, long along the line of sight; contains the truth in 12 of 14 runs |
-| Drone position error (camera + map) | about 1 m on average, 20 m worst moment |
-| Landing error on the home pad | about 2 m at most |
+| Missions completed and landed | 14 / 14, 12 to 16 simulated minutes |
+| Spoofer position error | median 34 m (about 1.2 % of the distance), worst 89 m |
+| 95 % ellipse | about 75 x 30 m; contains the truth in 11 of 14 runs |
+| Direction per circle (GNSS clock) | typically 0.5 to 2 degrees |
+| Drone position error (camera + map) | about 1 m on average, 22 m worst moment |
+| Landing error on the home pad | under 3 m |
 | Ordinary drone that trusts GPS | dragged kilometres away, no estimate, does not get home |
 
-From near home the **direction** is very precise (1 to 3 degrees per circle)
-but the **distance** is less so, because all circles are seen from almost the same
-angle: hence the long, thin ellipse. A wider survey area, or a second drone or
-ground station a few km away, would shrink it.
+The report's own simulation (13 m at 3 km, 0.35 degree per circle) assumed a
+perfect drone velocity. Here the velocity comes from the camera, frame to
+frame, and the compass has a 1.5 degree bias (learned and removed against the
+map, but not perfectly): about 1 degree per circle remains, i.e. 30 to 50 m at
+3 km. Better velocity (IMU fusion, 10 Hz) and an OCXO clock are the levers.
+
+Differences with the report that remain: 1 Hz measurements instead of 10 Hz,
+no carrier phase, no Galileo OSNMA or GNSS-vs-image velocity check, simple
+image correlation instead of SuperPoint + LightGlue, no DEM.
 
 These numbers are **optimistic**. The camera and the map come from the same
 image (only light, noise and a few new objects differ), the ground is flat,

@@ -233,7 +233,7 @@ def load_map(path: str, target_res: Optional[float] = None) -> Terrain:
 
 
 def list_maps(folder: str):
-    out = [{"id": "synthetic", "label": "Synthetic grey map (3 km, 2 m/px)"}]
+    out = [{"id": "synthetic", "label": "Synthetic grey map (4.8 km, 2 m/px)"}]
     if os.path.isdir(folder):
         for f in sorted(os.listdir(folder)):
             if f.lower().endswith((".tif", ".tiff", ".png", ".jpg", ".jpeg")):

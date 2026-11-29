@@ -126,6 +126,30 @@ function updatePanels() {
   } else if (!d.has_confirm && confirmShown) {
     $("confirm-box").hidden = true; confirmShown = false;
   }
+  const rep = d.report;
+  $("report-box").hidden = !rep;
+  if (rep && $("report").dataset.t !== String(rep.mission_time_s)) {
+    $("report").dataset.t = String(rep.mission_time_s);
+    const g = s.map.geo;
+    const ll = g && rep.x_m !== undefined ? (g.lat0 + rep.y_m / s.map.res * g.dlat).toFixed(5) + "° N, " +
+      (g.lon0 + rep.x_m / s.map.res * g.dlon).toFixed(5) + "° E" : null;
+    const rows = rep.x_m === undefined ? [["Result", rep.result]] : [
+      ["Attack", rep.attack],
+      ["Spoofer position", "x " + rep.x_m + " m, y " + rep.y_m + " m" + (ll ? " (" + ll + ")" : "")],
+      ["Distance from home", rep.distance_from_home_m + " m"],
+      ["95 % ellipse", rep.ellipse95_m[0] + " x " + rep.ellipse95_m[1] + " m"],
+      ["Measurement circles", rep.circles],
+      ["Fake position broadcast", rep.fake_position_broadcast ? rep.fake_position_broadcast.join(", ") + " m" : "-"],
+      ["Estimated EIRP", rep.estimated_eirp_dbm !== null ? rep.estimated_eirp_dbm + " dBm" : "-"],
+      ["Time", Math.floor(rep.mission_time_s / 60) + " min " + (rep.mission_time_s % 60) + " s after take-off"],
+    ];
+    $("report").innerHTML = "";
+    for (const [k, v] of rows) {
+      const dt = document.createElement("dt"); dt.textContent = k;
+      const dd = document.createElement("dd"); dd.textContent = v;
+      $("report").append(dt, dd);
+    }
+  }
   const nar = d.narration && d.narration[$("lang").value];
   $("narration").style.display = nar ? "block" : "none";
   $("narration").textContent = nar || "";
@@ -256,9 +280,11 @@ function draw() {
     ctx.strokeStyle = C("--radio") + "bb"; ctx.lineWidth = 1.2;
     ctx.beginPath(); ctx.moveTo(X(d.x), Y(d.y)); ctx.lineTo(X(d.x + L * Math.sin(b)), Y(d.y - L * Math.cos(b))); ctx.stroke();
   }
-  // survey area around home: the drone never leaves it
-  ctx.beginPath(); ctx.arc(X(sc.home[0]), Y(sc.home[1]), d.survey_radius * view.scale, 0, 2 * Math.PI);
-  ctx.strokeStyle = "#ffd16688"; ctx.setLineDash([2, 6]); ctx.lineWidth = 1.2; ctx.stroke(); ctx.setLineDash([]);
+  // safety distance around the estimate (the drone never comes closer)
+  if (d.est && d.est.a < 1500) {
+    ctx.beginPath(); ctx.arc(X(d.est.x), Y(d.est.y), d.safety * view.scale, 0, 2 * Math.PI);
+    ctx.strokeStyle = "#ffd16688"; ctx.setLineDash([2, 6]); ctx.lineWidth = 1.2; ctx.stroke(); ctx.setLineDash([]);
+  }
   // measurement circles and the directions measured on each
   const L = 2 * Math.max(S.map.w, S.map.h);
   const ray = (c, b, col, w) => {

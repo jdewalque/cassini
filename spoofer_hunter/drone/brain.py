@@ -28,8 +28,10 @@ class DroneConfig:
     use_map_matching: bool = True
     naive_gps: bool = False          # an ordinary drone that trusts GNSS
     confirm_pass: bool = False       # overfly the estimate to photograph it (off: never approach)
-    survey_radius_m: float = 500.0   # the drone stays within this distance of home
-    max_circles: int = 8
+    circle_radius_m: float = 110.0   # report: 100-120 m circles (~60 s at 12 m/s)
+    hop_m: float = 1500.0            # report: second circle 1-2 km across the first bearing
+    safety_m: float = 500.0          # report: never closer than 500 m to the estimate
+    max_circles: int = 4             # report: 2 circles, a 3rd only if the ellipse is > 50 m
     assumed_eirp_dbm: float = 10.0
 
 
@@ -109,6 +111,10 @@ class Drone:
         self.mode = None
         self.hop_to = None
         self.sdr_on_circle = []
+        self.rssi_log = []
+        self.report = None
+        self.compass_bias = 0.0
+        self.cb_hist = []
         self.locate_t0 = None
         self.confirm_photo = None
         self.match = {"ok": False, "score": 0.0}
@@ -133,8 +139,14 @@ class Drone:
         hc = math.radians(s.heading_deg)
         prior = (s.airspeed_mps * np.array([math.sin(hc), -math.cos(hc)]) + self.wind) * dt
         vo = self.vision.odometry(crop, prior, radius_m=max(8.0, 4 * cfg.res)) if flying else None
+        vo_raw = None
         if vo is not None:
             dx, dy, q = vo
+            vo_raw = (dx, dy)
+            # undo the compass bias learned against the map (it rotates every
+            # odometry step and would bias the spoofer bearing by the same angle)
+            cb = math.radians(self.compass_bias)
+            dx, dy = dx * math.cos(cb) - dy * math.sin(cb), dx * math.sin(cb) + dy * math.cos(cb)
             dist = math.hypot(dx, dy)
             self.kf.predict(dx, dy, 0.3 * cfg.res + 0.05 * dist)
             self.vel = np.array([dx, dy]) / dt
@@ -173,6 +185,20 @@ class Drone:
                     elif acc:
                         self.rejected = 0
 
+        # ---- 2b. learn the compass bias: odometry path vs map-fix path
+        fix = (self.match["x"], self.match["y"]) if self.match.get("accepted") else None
+        self.cb_hist = (self.cb_hist + [(vo_raw, fix)])[-40:]
+        if len(self.cb_hist) == 40 and int(self.t) % 5 == 0:
+            i0 = next((i for i, h in enumerate(self.cb_hist) if h[1] is not None), None)
+            i1 = next((i for i in range(39, -1, -1) if self.cb_hist[i][1] is not None), None)
+            if i0 is not None and i1 is not None and i1 - i0 > 25 and all(h[0] for h in self.cb_hist[i0 + 1:i1 + 1]):
+                A = np.sum([h[0] for h in self.cb_hist[i0 + 1:i1 + 1]], axis=0)
+                B = np.array(self.cb_hist[i1][1]) - np.array(self.cb_hist[i0][1])
+                if np.hypot(*A) > 150 and np.hypot(*B) > 150:
+                    ang = math.degrees(math.atan2(A[0] * B[1] - A[1] * B[0], A @ B))
+                    if abs(ang) < 10:
+                        self.compass_bias += 0.3 * (ang - self.compass_bias)
+
         # ---- 3. loop closure against old keyframes
         idx = len(self.poses)
         if flying and not cfg.naive_gps:
@@ -208,6 +234,7 @@ class Drone:
             self.last_bearing_world = bw
             self.bear.add(*self.kf.x, bw)
             self.recent_bearings = (self.recent_bearings + [bw])[-12:]
+            self.rssi_log = (self.rssi_log + [(*self.kf.x, r.rssi_dbm)])[-600:]
         else:
             self.last_bearing_world = None
 
@@ -280,7 +307,7 @@ class Drone:
             return
         diff = math.hypot(g.x - self.kf.x[0], g.y - self.kf.x[1])
         self.gnss_err = diff
-        thresh = max(30.0, 4 * math.hypot(self.kf.sigma, 3.0))
+        thresh = max(50.0, 4 * math.hypot(self.kf.sigma, 3.0))   # report: 50 m alarm
         flat_cn0 = len(g.cn0_dbhz) >= 4 and float(np.std(g.cn0_dbhz)) < 1.5
         if diff > thresh:
             self.bad += 1
@@ -403,12 +430,12 @@ class Drone:
         self.locate_t0 = self.t
         self.circles = []
         self._begin_circle()
-        self.log("Airborne. I do not know where the spoofer is: measurement circle 1 above home", "phase")
+        self.log("Airborne. I do not know where the spoofer is: measurement circle 1 here", "phase")
 
     def _begin_circle(self):
         cfg = self.cfg
         k = max(1.0, cfg.res / 2)
-        R = 25.0 * k
+        R = cfg.circle_radius_m * k
         h = math.radians(self.last_cmd.heading_deg)
         right = np.array([math.cos(h), math.sin(h)])     # 90 deg clockwise of the heading
         self.mode = "circle"
@@ -461,66 +488,94 @@ class Drone:
         return None
 
     def _next_hop(self):
-        """Choose where to fly the next circle, always within the survey
-        radius around home: the drone never goes towards the spoofer."""
+        """Where to fly the next circle (pipeline of the project report):
+        circle 2: 1-2 km perpendicular to the first bearing, so that the two
+        bearings cross at a good angle; circle 3 (only if the ellipse is still
+        > 50 m): closer to the estimate but never within 500 m of it, on the
+        side that crosses the previous lines of sight best."""
         cfg = self.cfg
         k = max(1.0, cfg.res / 2)
-        Rs = cfg.survey_radius_m
         W, H = self.map_size
-        m = cfg.frame_px * cfg.res
-        cands = [self.home.copy()]
-        for rr in (0.5 * Rs, Rs):
-            for a in np.radians(np.arange(0, 360, 30)):
-                cands.append(self.home + rr * np.array([math.sin(a), -math.cos(a)]))
-        cands = [q for q in cands if m < q[0] < W - m and m < q[1] < H - m
-                 and all(np.hypot(*(q - c["c"])) > 0.35 * Rs for c in self.circles)]
-        if not cands:
-            return None
+        m = cfg.frame_px * cfg.res + cfg.circle_radius_m * k
+        inside = lambda q: m < q[0] < W - m and m < q[1] < H - m
         pos = self.kf.x
-        if self.est is not None:
-            est, P = self.est
-            I0 = np.linalg.inv(P)
-        else:
-            # only directions so far: a provisional point far along the
-            # measured bearing, to place the next circle across it
-            b = self._best_bearing(self.circles[-1]) if self.circles else None
+        if len(self.circles) == 1 or self.est is None:
+            b = self._best_bearing(self.circles[-1])
             if b is None and self.recent_bearings:
                 b = float(np.median(self.recent_bearings))
             if b is None:
-                return cands[int(np.argmax([np.hypot(*(q - pos)) for q in cands]))]
-            bb = math.radians(b)
-            est = self.home + 2000.0 * k * np.array([math.sin(bb), -math.cos(bb)])
-            I0 = np.eye(2) * 1e-8
+                b = self.last_cmd.heading_deg
+            best = None
+            for hop in (cfg.hop_m * k, 0.75 * cfg.hop_m * k, 0.5 * cfg.hop_m * k):
+                for side in (90.0, -90.0, 60.0, -60.0):   # perpendicular first
+                    a = math.radians(b + side)
+                    q = pos + hop * np.array([math.sin(a), -math.cos(a)])
+                    if inside(q):
+                        best = q
+                        break
+                if best is not None:
+                    break
+            return best
+        est, P = self.est
+        I0 = np.linalg.inv(P)
         best, best_score = None, -1e18
-        for q in cands:
-            d = q - est
-            r = float(np.hypot(*d))
-            nvec = np.array([d[1], -d[0]]) / r            # across the line of sight
-            sig = math.radians(2.5)
-            I = I0 + np.outer(nvec, nvec) / (sig * r) ** 2
-            score = float(np.linalg.slogdet(I)[1]) - 0.002 * float(np.hypot(*(q - pos))) / k
-            if score > best_score:
-                best, best_score = q, score
+        for rr in (cfg.safety_m * k, 1.4 * cfg.safety_m * k):
+            for a in np.radians(np.arange(0, 360, 15)):
+                q = est + rr * np.array([math.sin(a), -math.cos(a)])
+                if not inside(q) or any(np.hypot(*(q - c["c"])) < 400 * k for c in self.circles):
+                    continue
+                d = q - est
+                r = float(np.hypot(*d))
+                nvec = np.array([d[1], -d[0]]) / r
+                I = I0 + np.outer(nvec, nvec) / (math.radians(0.5) * r) ** 2
+                score = float(np.linalg.slogdet(I)[1]) - 0.002 * float(np.hypot(*(q - pos))) / k
+                if score > best_score:
+                    best, best_score = q, score
         return best
+
+    def _make_report(self):
+        """Automatic report for the authorities (step 7 of the pipeline)."""
+        if self.est is None:
+            self.report = {"result": "no position fix"}
+            return
+        a, b, ang = ellipse(self.est[1])
+        x, y = map(float, self.est[0])
+        dist = float(np.hypot(*(self.est[0] - self.home)))
+        eirp = None
+        if self.rssi_log:
+            # free-space link budget at L1, using our true positions (image)
+            vals = [r + 20 * math.log10(max(math.hypot(px - x, py - y), 1.0)) + 36.4
+                    for (px, py, r) in self.rssi_log]
+            eirp = float(np.median(vals))
+        self.report = {
+            "attack": "spoofing (coherent fake GNSS sky from one antenna)",
+            "x_m": round(x, 1), "y_m": round(y, 1),
+            "distance_from_home_m": round(dist),
+            "ellipse95_m": [round(a, 1), round(b, 1)], "ellipse_angle_deg": round(ang, 1),
+            "circles": len(self.circles),
+            "fake_position_broadcast": ([round(v) for v in self.gnss_xy] if self.gnss_xy else None),
+            "estimated_eirp_dbm": (round(eirp, 1) if eirp is not None else None),
+            "mission_time_s": round(self.t),
+        }
 
     def _locate(self, s) -> Command:
         cfg = self.cfg
         V = cfg.cruise_speed
-        if self.mode == "hop" and (self.est is not None or len(self.circles) >= cfg.max_circles
-                                   or self.hop_to is None):
+        if self.mode == "hop":
             a, b = (ellipse(self.est[1])[:2] if self.est is not None else (float("inf"), float("inf")))
-            done = a < cfg.target_m and len(self.circles) >= 3
+            k = max(1.0, cfg.res / 2)
+            done = a < cfg.target_m and len(self.circles) >= 2
             out = len(self.circles) >= cfg.max_circles or self.hop_to is None
             if done or out or self.t - self.locate_t0 > cfg.max_locate_s:
-                why = "confidence target reached" if done else "survey finished"
+                self._make_report()
+                self.phase = "RETURN"
                 if self.est is None:
-                    self.log("Survey finished without a position fix (signal too weak or never spoofed)", "alert")
-                    self.phase = "RETURN"
-                    return Command(self.last_cmd.heading_deg, V, cfg.cruise_alt)
-                dist = float(np.hypot(*(self.est[0] - self.home)))
-                self.log(f"Spoofer located after {len(self.circles)} circles ({why}): about {dist:.0f} m "
-                         f"from home, 95 % confidence ellipse {a:.0f} x {b:.0f} m. Flying home", "estimate")
-                self.phase = "CONFIRM" if cfg.confirm_pass else "RETURN"
+                    self.log("No position fix after the measurement circles. Flying home", "alert")
+                else:
+                    why = "ellipse under 50 m" if done else "no more useful circle"
+                    self.log(f"Spoofer located after {len(self.circles)} circles ({why}): about "
+                             f"{self.report['distance_from_home_m']} m from home, 95 % ellipse "
+                             f"{a:.0f} x {b:.0f} m. Report ready, flying home", "estimate")
                 return Command(self.last_cmd.heading_deg, V, cfg.cruise_alt)
 
         if self.mode == "circle":
@@ -538,8 +593,9 @@ class Drone:
                 self.hop_to = self._next_hop()
                 if self.hop_to is not None and len(self.circles) < cfg.max_circles:
                     d = float(np.hypot(*(self.hop_to - self.kf.x)))
-                    self.log(f"Moving {d:.0f} m (still near home) to place circle {len(self.circles) + 1} "
-                             "where it best sharpens the estimate", "phase")
+                    what = ("perpendicular to the measured direction" if len(self.circles) == 1
+                            else "closer, but more than 500 m from the estimate")
+                    self.log(f"Moving {d:.0f} m {what} for circle {len(self.circles) + 1}", "phase")
                 return Command(self.last_cmd.heading_deg, cfg.cruise_speed * 0.6, cfg.cruise_alt)
             else:
                 r = float(np.hypot(*rel))
@@ -549,7 +605,7 @@ class Drone:
                 v = tangent - kk * radial
                 h = math.degrees(math.atan2(v[0], -v[1])) % 360
                 k = max(1.0, cfg.res / 2)
-                return Command(h, 8.0 * k ** 0.6, cfg.cruise_alt, note=f"measurement circle {c['n']}")
+                return Command(h, cfg.cruise_speed, cfg.cruise_alt, note=f"measurement circle {c['n']}")
 
         if self.hop_to is None:
             return Command(self.last_cmd.heading_deg, V * 0.5, cfg.cruise_alt)

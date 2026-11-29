@@ -132,7 +132,15 @@ class ClockRangeLocator:
             return None
         # floor: drone position error and clock random walk do not average out
         ps = float(np.median(data[8]))
-        self.est = (best[0], best[1] + np.eye(2) * (ps ** 2 + 2.0 ** 2))
+        cov = best[1] + np.eye(2) * (ps ** 2 + 2.0 ** 2)
+        # systematic floor across the line of sight: about 1 deg of residual
+        # heading / velocity bias does not average out over the circles
+        los = best[0] - np.array([data[1].mean(), data[2].mean()])
+        D = float(np.hypot(*los))
+        if D > 1:
+            n = np.array([los[1], -los[0]]) / D
+            cov = cov + np.outer(n, n) * (D * math.radians(1.0)) ** 2
+        self.est = (best[0], cov)
         return self.est
 
 

@@ -25,7 +25,7 @@ _TERRAIN_CACHE: dict = {}
 def get_terrain(map_id: str) -> Terrain:
     if map_id not in _TERRAIN_CACHE:
         if map_id == "synthetic":
-            _TERRAIN_CACHE[map_id] = synthetic_terrain()
+            _TERRAIN_CACHE[map_id] = synthetic_terrain(size_px=2400)
         else:
             _TERRAIN_CACHE[map_id] = load_map(os.path.join(MAPS_DIR, map_id))
     return _TERRAIN_CACHE[map_id]
@@ -57,16 +57,16 @@ class Simulation:
         T = self.terrain
         W, H = T.size_m
         k = scale_for(T.res)
-        self.home = tuple(sc.home) if sc.home else (0.22 * W, 0.78 * H)
-        self.spoofer_xy = tuple(sc.spoofer) if sc.spoofer else (0.72 * W, 0.33 * H)
-        cap = sc.capture_radius_m or 2500.0 * k
+        self.home = tuple(sc.home) if sc.home else (0.25 * W, 0.80 * H)
+        self.spoofer_xy = tuple(sc.spoofer) if sc.spoofer else (0.68 * W, 0.33 * H)
+        cap = sc.capture_radius_m or 3500.0 * k
         sp = SpooferConfig(*self.spoofer_xy, capture_radius_m=cap,
                            drag_speed_mps=2.5 * k, drag_heading_deg=230.0)
         self.world = World(T, WorldConfig(home=self.home, spoofer=sp, seed=sc.seed,
                                           wind_mps=(2.5 * k ** 0.5, -1.0 * k ** 0.5)))
         dcfg = DroneConfig(res=T.res, cruise_alt=120.0 * k ** 0.6,
                            cruise_speed=12.0 * k ** 0.6, standoff_m=150.0 * k,
-                           target_m=60.0 * k, survey_radius_m=800.0 * k, use_map_matching=sc.use_map_matching,
+                           target_m=50.0 * k, use_map_matching=sc.use_map_matching,
                            naive_gps=sc.naive_gps, confirm_pass=sc.confirm_pass)
         # the drone gets the reference map and its home, nothing else
         self.drone = Drone(self.world.reference, self.home, dcfg)
@@ -168,7 +168,8 @@ class Simulation:
                     "cur_circle": (self._circle_json(d.cur) if d.phase == "LOCATE" and d.mode == "circle" else None),
                     "hop_to": (list(map(float, d.hop_to)) if d.phase == "LOCATE" and d.mode == "hop"
                                and d.hop_to is not None else None),
-                    "survey_radius": d.cfg.survey_radius_m,
+                    "report": d.report,
+                    "safety": d.cfg.safety_m * max(1.0, d.cfg.res / 2),
                     "narration": self._narration(),
                     "mosaic_version": d.vision.version,
                     "cmd_note": d.last_cmd.note,
@@ -202,27 +203,33 @@ class Simulation:
                           "it finds neither the spoofer nor home."}
         n = len(d.circles)
         if d.phase == "TAKEOFF":
-            return {"fr": "1. Décollage. Le drone se repère avec sa caméra et la carte Copernicus. "
-                          "Il ne sait PAS où est le leurreur.",
-                    "en": "1. Take-off. The drone navigates with its camera and the Copernicus map. "
-                          "It does NOT know where the spoofer is."}
+            return {"fr": "Étapes 1-2 du rapport. Carte Copernicus en mémoire, décollage, navigation par l'image. "
+                          "Le drone ne sait PAS où est le leurreur." + (" Étape 3 : leurrage détecté (GNSS ≠ image)."
+                                                                       if d.spoofed else ""),
+                    "en": "Report steps 1-2. Copernicus map on board, take-off, navigation by image. "
+                          "The drone does NOT know where the spoofer is." + (" Step 3: spoofing detected (GNSS ≠ image)."
+                                                                            if d.spoofed else "")}
         if d.phase == "LOCATE" and d.mode == "circle":
-            return {"fr": f"2. Cercle de mesure n°{d.cur['n']} (25 m de rayon), près de la maison. En tournant, "
-                          "l'horloge GNSS et la radio donnent la DIRECTION du leurreur (rayons).",
-                    "en": f"2. Measurement circle #{d.cur['n']} (25 m radius), near home. While turning, the GNSS "
-                          "clock and the radio give the DIRECTION of the spoofer (rays)."}
+            step = "4" if d.cur["n"] == 1 else ("5" if d.cur["n"] == 2 else "6")
+            return {"fr": f"Étape {step}. Cercle de mesure n°{d.cur['n']} (110 m de rayon, 1 min). La dérive d'horloge GNSS "
+                          "oscille au rythme du tour : sa phase donne la DIRECTION du leurreur. La radio confirme.",
+                    "en": f"Step {step}. Measurement circle #{d.cur['n']} (110 m radius, 1 min). The GNSS clock drift "
+                          "oscillates once per lap: its phase gives the DIRECTION of the spoofer. The radio confirms."}
         if d.phase == "LOCATE":
-            extra = ("Les directions se croisent : position + ellipse de confiance (vert)." if d.est is not None
-                     else "Une direction ne suffit pas : il se décale pour mesurer sous un autre angle.")
-            extra_en = ("The directions cross: position + confidence ellipse (green)." if d.est is not None
-                        else "One direction is not enough: it moves sideways to measure from another angle.")
-            return {"fr": f"3. Déplacement vers le cercle n°{n + 1}, sans s'éloigner de la maison. " + extra,
-                    "en": f"3. Moving to circle #{n + 1}, staying near home. " + extra_en}
+            if n == 1:
+                return {"fr": "Étape 5. Une direction ne suffit pas : déplacement de 1 à 2 km perpendiculairement "
+                              "pour mesurer sous un autre angle.",
+                        "en": "Step 5. One direction is not enough: moving 1-2 km perpendicular to it "
+                              "to measure from another angle."}
+            return {"fr": f"Étape 6. Les directions se croisent : position + ellipse (vert). Ellipse > 50 m, donc "
+                          f"cercle n°{n + 1} plus près, mais à plus de 500 m de l'estimation (cercle jaune).",
+                    "en": f"Step 6. The directions cross: position + ellipse (green). Ellipse > 50 m, so circle "
+                          f"#{n + 1} closer, but more than 500 m from the estimate (yellow ring)."}
         if d.phase in ("RETURN", "LAND"):
-            return {"fr": "4. Confiance suffisante : retour et atterrissage à la maison, toujours sans GPS. "
-                          "Le leurreur n'a jamais été approché.",
-                    "en": "4. Confidence reached: return and land at home, still without GPS. "
-                          "The spoofer was never approached."}
+            return {"fr": "Étape 7. Retour à la maison par l'image (toujours sans GPS) et rapport automatique "
+                          "pour les autorités (panneau à droite).",
+                    "en": "Step 7. Return home by image (still without GPS) and automatic report "
+                          "for the authorities (right panel)."}
         if d.phase == "CONFIRM":
             return {"fr": "Option : survol de l'estimation pour photographier le leurreur.",
                     "en": "Option: overflight of the estimate to photograph the spoofer."}

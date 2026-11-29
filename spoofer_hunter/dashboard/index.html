@@ -96,6 +96,10 @@
       <canvas id="chart" height="150"></canvas>
       <div class="chart-legend"><span><i style="background:var(--est)"></i>drone position error</span><span><i style="background:var(--fake)"></i>GNSS error</span><span><i style="background:var(--fused)"></i>spoofer estimate error</span></div>
     </details>
+    <details open id="report-box" hidden>
+      <summary>Mission report (for the authorities)</summary>
+      <dl id="report" class="report"></dl>
+    </details>
     <details open id="confirm-box" hidden>
       <summary>Confirmation photo</summary>
       <img id="confirm" alt="Photo taken over the estimated spoofer position" width="192" height="192">
