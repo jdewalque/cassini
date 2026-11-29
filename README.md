@@ -34,7 +34,10 @@ The drone:
 **Minimum distance to the spoofer** (dashboard slider, `--min-distance` on the
 command line, default 500 m as in the report): once two circles have crossed
 their bearings, the drone never flies closer than this to its *estimate*: the
-3rd/4th circles are placed so that the whole circle stays outside, and a
+3rd/4th circles are placed so that the whole circle stays outside (the drone
+joins the circle at its point nearest to the estimate and the centre lies
+further out; if the estimate moves during the circle, the circle slides
+outwards with it), and a
 keep-away guard makes it slide along the ring instead of crossing it (also on
 the way home, unless home itself is inside the ring). The "Closest to spoofer"
 box shows how close it really came. Measured on 5 placements:

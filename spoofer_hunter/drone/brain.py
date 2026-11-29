@@ -299,7 +299,7 @@ class Drone:
             return cmd
         d = self.kf.x - est
         r = float(np.hypot(*d))
-        margin = 30.0
+        margin = 10.0
         if r > S + margin or r < 1e-6:
             return cmd
         u = d / r
@@ -484,11 +484,33 @@ class Drone:
         R = cfg.circle_radius_m * k
         h = math.radians(self.last_cmd.heading_deg)
         right = np.array([math.cos(h), math.sin(h)])     # 90 deg clockwise of the heading
+        centre = self.kf.x + R * right
+        if self.est is not None and len(self.circles) >= 2:
+            # the drone is on the circle, not at its centre: put the centre on
+            # the far side from the estimate so the WHOLE circle stays outside
+            # the minimum distance (the drone starts on its nearest point)
+            d = self.kf.x - self.est[0]
+            r = float(np.hypot(*d))
+            if r > 1:
+                centre = self.kf.x + R * d / r
         self.mode = "circle"
-        self.cur = {"n": len(self.circles) + 1, "c": self.kf.x + R * right, "r": R,
+        self.cur = {"n": len(self.circles) + 1, "c": centre, "r": R,
                     "t0": self.t, "turned": 0.0, "prev_ang": None,
                     "clock": None, "sdr": None, "seg": self.seg}
         self.sdr_on_circle = []
+
+    def _keep_circle_out(self, c):
+        """The estimate moves a little after each solve: if the circle now
+        cuts into the minimum distance, slide its centre straight outwards
+        (the orbit controller then follows the new circle smoothly) instead of
+        letting the keep-away guard fight the orbit."""
+        if self.est is None or len(self.circles) < 2:
+            return
+        need = self.cfg.safety_m + c["r"] + 25.0
+        d = c["c"] - self.est[0]
+        r = float(np.hypot(*d))
+        if 1 < r < need:
+            c["c"] = self.est[0] + d / r * need
 
     def _finish_circle(self):
         c = self.cur
@@ -575,7 +597,9 @@ class Drone:
         est, P = self.est
         I0 = np.linalg.inv(P)
         best, best_score = None, -1e18
-        for rr in (cfg.safety_m + R + 20, 1.4 * cfg.safety_m + R):
+        # q is where the drone joins the circle, its nearest point to the
+        # estimate; the centre goes R further out (see _begin_circle)
+        for rr in (cfg.safety_m + 30, 1.4 * cfg.safety_m + 30):
             for a in np.radians(np.arange(0, 360, 15)):
                 q = est + rr * np.array([math.sin(a), -math.cos(a)])
                 if not inside(q) or any(np.hypot(*(q - c["c"])) < 400 * k for c in self.circles):
@@ -642,6 +666,7 @@ class Drone:
 
         if self.mode == "circle":
             c = self.cur
+            self._keep_circle_out(c)
             if s.radio.detected and self.last_bearing_world is not None:
                 self.sdr_on_circle.append(self.last_bearing_world)
             rel = self.kf.x - c["c"]
@@ -657,7 +682,7 @@ class Drone:
                     d = float(np.hypot(*(self.hop_to - self.kf.x)))
                     what = ("to listen elsewhere" if getattr(self, "_searching", False) and self.est is None
                             else "perpendicular to the measured direction" if self.est is None or len(self.circles) == 1
-                            else "closer, but more than 500 m from the estimate")
+                            else f"closer, but more than {cfg.safety_m:.0f} m from the estimate")
                     self.log(f"Moving {d:.0f} m {what} for circle {len(self.circles) + 1}", "phase")
                 return Command(self.last_cmd.heading_deg, cfg.cruise_speed * 0.6, cfg.cruise_alt)
             else:
