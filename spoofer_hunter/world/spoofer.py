@@ -29,10 +29,18 @@ class SpooferConfig:
     y: float
     capture_radius_m: float = 900.0
     antenna_height_m: float = 4.0
-    eirp_dbm: float = 10.0            # transmitted power (EIRP) on L1
+    eirp_dbm: float | None = None     # EIRP on L1; None = just enough to capture at capture_radius_m
     drag_speed_mps: float = 2.5       # how fast the fake position walks away
     drag_heading_deg: float = 230.0
     max_drag_m: float = 4000.0
+
+
+    def __post_init__(self):
+        # report section 5: the fake signal must arrive ~8 dB above the real
+        # GPS (-128.5 dBm), i.e. about -120 dBm, to capture a receiver. The
+        # power and the capture radius are therefore the same thing.
+        if self.eirp_dbm is None:
+            self.eirp_dbm = -120.0 + 20 * math.log10(self.capture_radius_m) + 36.4
 
 
 class GnssReceiverModel:
@@ -93,7 +101,11 @@ class SdrModel:
 
     def __init__(self, spoofer: SpooferConfig, rng: np.random.Generator,
                  bearing_sigma_deg: float = 6.0, outlier_prob: float = 0.08,
-                 sensitivity_dbm: float = -112.0):
+                 sensitivity_dbm: float = -132.0):
+        # -132 dBm: the SDR correlates with the C/A codes (report section 5,
+        # +33 dB of processing gain over -108 dBm of noise, ~10 dB margin).
+        # That is 12 dB below the capture level: the drone can HEAR the
+        # spoofer up to about 4x the radius where it gets captured.
         self.sp = spoofer
         self.rng = rng
         self.sig = bearing_sigma_deg
@@ -109,9 +121,13 @@ class SdrModel:
         if rssi < self.sens:
             return RadioReading(False, rssi, 0.0)
         true_b = math.degrees(math.atan2(self.sp.x - x, -(self.sp.y - y)))
-        if r.random() < self.p_out:          # multipath reflection
+        # weaker signal -> noisier bearing and more multipath outliers
+        weak = max(0.0, -118.0 - rssi)                     # dB below a comfortable level
+        sig = min(35.0, self.sig * 10 ** (weak / 20))
+        p_out = min(0.35, self.p_out * 10 ** (weak / 20))
+        if r.random() < p_out:               # multipath reflection
             b = true_b + r.uniform(-90, 90)
         else:
-            b = true_b + r.normal(0, self.sig)
+            b = true_b + r.normal(0, sig)
         rel = (b - heading_true_deg + 540) % 360 - 180
         return RadioReading(True, rssi, rel)

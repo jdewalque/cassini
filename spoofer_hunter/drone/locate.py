@@ -146,12 +146,12 @@ class ClockRangeLocator:
 
 class BearingLocator:
     def __init__(self, sigma_deg=6.0):
-        self.rows = []  # x, y, bearing_world_deg
+        self.rows = []  # x, y, bearing_world_deg, sigma_deg
         self.sig = sigma_deg
         self.est = None
 
-    def add(self, x, y, b):
-        self.rows.append((x, y, b))
+    def add(self, x, y, b, sigma=None):
+        self.rows.append((x, y, b, sigma or self.sig))
 
     @property
     def n(self):
@@ -182,7 +182,7 @@ class BearingLocator:
             s, *_ = np.linalg.lstsq(n, rhs, rcond=None)
         except np.linalg.LinAlgError:
             return None
-        sig = math.radians(self.sig)
+        sig = np.radians(R[:, 3])
         for _ in range(20):
             dx, dy = s[0] - x, s[1] - y
             d2 = np.maximum(dx * dx + dy * dy, 1.0)
@@ -191,7 +191,7 @@ class BearingLocator:
             a = np.abs(res)
             w = np.where(a > 2.5, 2.5 / np.maximum(a, 1e-9), 1.0)
             # gradient of atan2(dx, -dy) w.r.t. the spoofer position
-            J = np.stack([-dy / d2, dx / d2], 1) / sig
+            J = np.stack([-dy / d2, dx / d2], 1) / sig[:, None]
             Jw = J * w[:, None]
             try:
                 step = np.linalg.solve(Jw.T @ Jw + 1e-9 * np.eye(2), Jw.T @ (res * w))
@@ -202,7 +202,7 @@ class BearingLocator:
                 break
         dx, dy = s[0] - x, s[1] - y
         d2 = np.maximum(dx * dx + dy * dy, 1.0)
-        J = np.stack([-dy / d2, dx / d2], 1) / sig
+        J = np.stack([-dy / d2, dx / d2], 1) / sig[:, None]
         res = np.radians(_wrap(np.degrees(b - np.arctan2(dx, -dy)))) / sig
         chi = float(np.mean(np.minimum(res ** 2, 9)))
         try:

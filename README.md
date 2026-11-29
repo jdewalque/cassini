@@ -91,6 +91,28 @@ pick a date where the image is visible on screen with low cloud cover, then
 Download, Analytical, format TIFF (8 or 16 bit), resolution HIGH, layer True color
 (and B08). Drop the new files in `maps/` with the same names.
 
+## Starting outside the spoofed zone
+
+The spoofer's power and its capture radius are tied together (report section
+5): to capture a receiver the fake signal must arrive at about -120 dBm, so
+`EIRP = -120 dBm + free-space loss(capture radius)` (about -24 dBm for 1 km).
+The SDR correlates with the C/A codes and hears the signal down to about
+-132 dBm, i.e. **up to about 4 times the capture radius**, with a bearing that
+gets noisier as the signal weakens (6 degrees when strong, up to 20 degrees, weaker
+bearings are ignored). So:
+
+* start inside the zone: GNSS clock + radio from circle 1;
+* start outside but within about 4x the radius: radio bearings only, the
+  drone triangulates, flies closer (never within 500 m), gets captured and
+  then uses the GNSS clock too (example: 1 km radius, 3 km away: 40 m error);
+* start farther: nothing is heard, the drone moves 1.5 km in a new direction
+  per circle to listen, and reports "no position fix" or only a vague
+  "search zone" if the few bearings it got are too weak.
+
+In practice the launch point would come from public reports of the
+affected area (GPSJam, pilots' reports, ADS-B), which already locate a
+spoofer to within 20 to 40 km.
+
 ## Code layout
 
 ```

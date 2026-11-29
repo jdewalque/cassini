@@ -114,6 +114,7 @@ class Drone:
         self.rssi_log = []
         self.report = None
         self.compass_bias = 0.0
+        self.last_fake = None
         self.cb_hist = []
         self.locate_t0 = None
         self.confirm_photo = None
@@ -232,7 +233,11 @@ class Drone:
         if r.detected and flying:
             bw = (s.heading_deg + r.bearing_rel_deg) % 360
             self.last_bearing_world = bw
-            self.bear.add(*self.kf.x, bw)
+            # the drone knows the signal level, so it knows how much to trust
+            # this bearing (weak signal = noisy direction finding)
+            sig_b = min(35.0, 6.0 * 10 ** (max(0.0, -118.0 - r.rssi_dbm) / 20))
+            if sig_b <= 20.0:                  # too weak: direction is mostly multipath
+                self.bear.add(*self.kf.x, bw, sig_b)
             self.recent_bearings = (self.recent_bearings + [bw])[-12:]
             self.rssi_log = (self.rssi_log + [(*self.kf.x, r.rssi_dbm)])[-600:]
         else:
@@ -332,6 +337,8 @@ class Drone:
             if abs(g.clock_bias_m - pred) > 60.0:
                 self.seg += 1
         self.prev_bias = (g.clock_bias_m, g.clock_drift_mps)
+        if self.spoofed:
+            self.last_fake = (g.x, g.y)
         if self.spoofed and self.phase in ("SEARCH", "LOCATE"):
             self.clock.add(self.t, *self.kf.x, *self.vel, g.clock_bias_m, g.clock_drift_mps,
                            self.seg, self.kf.sigma)
@@ -504,7 +511,16 @@ class Drone:
             if b is None and self.recent_bearings:
                 b = float(np.median(self.recent_bearings))
             if b is None:
-                b = self.last_cmd.heading_deg
+                # nothing heard yet (spoofer more than ~4x its capture radius
+                # away): search pattern, a new direction for each circle
+                b = (90.0 * len(self.circles)) % 360
+                self.log("Spoofer not heard here (no capture, no radio signal): moving on to listen elsewhere",
+                         "alert")
+                a = math.radians(b)
+                q = pos + cfg.hop_m * k * np.array([math.sin(a), -math.cos(a)])
+                self._searching = True
+                return q if inside(q) else self.home.copy()
+            self._searching = False
             best = None
             for hop in (cfg.hop_m * k, 0.75 * cfg.hop_m * k, 0.5 * cfg.hop_m * k):
                 for side in (90.0, -90.0, 60.0, -60.0):   # perpendicular first
@@ -548,12 +564,13 @@ class Drone:
                     for (px, py, r) in self.rssi_log]
             eirp = float(np.median(vals))
         self.report = {
-            "attack": "spoofing (coherent fake GNSS sky from one antenna)",
+            "attack": ("spoofing (coherent fake GNSS sky from one antenna)" if self.seg > 0
+                       else "L1 emitter heard by radio; our receiver was never captured"),
             "x_m": round(x, 1), "y_m": round(y, 1),
             "distance_from_home_m": round(dist),
             "ellipse95_m": [round(a, 1), round(b, 1)], "ellipse_angle_deg": round(ang, 1),
             "circles": len(self.circles),
-            "fake_position_broadcast": ([round(v) for v in self.gnss_xy] if self.gnss_xy else None),
+            "fake_position_broadcast": ([round(v) for v in self.last_fake] if self.last_fake else None),
             "estimated_eirp_dbm": (round(eirp, 1) if eirp is not None else None),
             "mission_time_s": round(self.t),
         }
@@ -569,7 +586,12 @@ class Drone:
             if done or out or self.t - self.locate_t0 > cfg.max_locate_s:
                 self._make_report()
                 self.phase = "RETURN"
-                if self.est is None:
+                if self.est is not None and a > 6 * cfg.target_m:
+                    # too vague to be called a location: report a direction/zone only
+                    self.log(f"Spoofer only vaguely located (ellipse {a:.0f} x {b:.0f} m): signal too weak "
+                             "where I flew. Reporting a search zone, flying home", "alert")
+                    self.report["result"] = "search zone only (weak signal)"
+                elif self.est is None:
                     self.log("No position fix after the measurement circles. Flying home", "alert")
                 else:
                     why = "ellipse under 50 m" if done else "no more useful circle"
@@ -593,7 +615,8 @@ class Drone:
                 self.hop_to = self._next_hop()
                 if self.hop_to is not None and len(self.circles) < cfg.max_circles:
                     d = float(np.hypot(*(self.hop_to - self.kf.x)))
-                    what = ("perpendicular to the measured direction" if len(self.circles) == 1
+                    what = ("to listen elsewhere" if getattr(self, "_searching", False) and self.est is None
+                            else "perpendicular to the measured direction" if self.est is None or len(self.circles) == 1
                             else "closer, but more than 500 m from the estimate")
                     self.log(f"Moving {d:.0f} m {what} for circle {len(self.circles) + 1}", "phase")
                 return Command(self.last_cmd.heading_deg, cfg.cruise_speed * 0.6, cfg.cruise_alt)
