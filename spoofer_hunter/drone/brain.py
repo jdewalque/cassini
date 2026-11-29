@@ -416,6 +416,44 @@ class Drone:
             self.log(f"First spoofer position estimate (95 % ellipse {a:.0f} x {b:.0f} m)", "estimate")
 
     # ------------------------------------------------------------------ plan
+    def _route_heading(self, target):
+        """Heading towards target, going AROUND the minimum-distance ring
+        when the straight line would cross it (instead of flying into the
+        ring and letting the keep-away guard push back, which made the drone
+        stall and zig-zag at the edge)."""
+        h, dist = self._heading_to(target)
+        if (self.est is None or len(self.circles) < 2
+                or self.phase not in ("LOCATE", "RETURN", "CONFIRM")):
+            return h, dist
+        est = self.est[0]
+        S2 = self.cfg.safety_m + 20.0
+        if self.phase != "LOCATE" and np.hypot(*(self.home - est)) < self.cfg.safety_m:
+            return h, dist
+        p = self.kf.x - est
+        t = np.asarray(target, float) - est
+        rt = float(np.hypot(*t))
+        if rt < S2 and rt > 1:
+            t = t / rt * S2 * 1.01
+        # closest point of the segment p -> t to the estimate
+        seg = t - p
+        L2 = float(seg @ seg)
+        u = 0.0 if L2 < 1e-9 else float(np.clip(-(p @ seg) / L2, 0.0, 1.0))
+        if float(np.hypot(*(p + u * seg))) > S2:
+            return h, dist
+        rp = float(np.hypot(*p))
+        sign = 1.0 if (p[0] * t[1] - p[1] * t[0]) >= 0 else -1.0
+        rot = lambda v, a: np.array([v[0] * math.cos(a) - v[1] * math.sin(a),
+                                     v[0] * math.sin(a) + v[1] * math.cos(a)])
+        ph = p / max(rp, 1e-6)
+        if rp > S2:
+            a = math.asin(min(1.0, S2 / rp))
+            v = rot(-ph, -sign * a)            # tangent line, going round on the target side
+        else:
+            v = rot(ph, sign * math.pi / 2)    # on the ring: follow it
+            if rp < self.cfg.safety_m + 10:
+                v = v + 0.3 * ph
+        return math.degrees(math.atan2(v[0], -v[1])) % 360, dist
+
     def _heading_to(self, target):
         d = np.asarray(target) - self.kf.x
         return math.degrees(math.atan2(d[0], -d[1])) % 360, float(np.hypot(*d))
@@ -454,7 +492,8 @@ class Drone:
             if home_d < max(6.0, 1.5 * cfg.res):
                 self.phase = "LAND"
                 self.log("Over home, landing", "phase")
-            return Command(home_h, min(V, 0.4 * home_d + 1), alt, note="return to home")
+            rh, _ = self._route_heading(self.home)
+            return Command(rh, min(V, 0.4 * home_d + 1), alt, note="return to home")
 
         if self.phase == "LAND":
             spd = min(2.0, 0.3 * home_d)
@@ -714,7 +753,16 @@ class Drone:
 
         if self.hop_to is None:
             return Command(self.last_cmd.heading_deg, V * 0.5, cfg.cruise_alt)
-        h, d = self._heading_to(self.hop_to)
+        if self.est is not None and len(self.circles) >= 2:
+            # the estimate keeps moving during the hop: if the planned point
+            # has ended up inside the minimum distance, slide it back out
+            # (otherwise the drone loiters at the edge, unable to reach it)
+            e = self.est[0]
+            dv = self.hop_to - e
+            rr = float(np.hypot(*dv))
+            if 1 < rr < cfg.safety_m + 30:
+                self.hop_to = e + dv / rr * (cfg.safety_m + 30)
+        h, d = self._route_heading(self.hop_to)
         if d < max(15.0, 2 * cfg.res):
             self._begin_circle()
         return Command(h, V, cfg.cruise_alt, note=f"moving to circle {len(self.circles) + 1}")
