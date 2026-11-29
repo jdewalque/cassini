@@ -67,7 +67,7 @@ class Simulation:
                                           wind_mps=(2.5 * k ** 0.5, -1.0 * k ** 0.5)))
         dcfg = DroneConfig(res=T.res, cruise_alt=120.0 * k ** 0.6,
                            cruise_speed=12.0 * k ** 0.6, standoff_m=150.0 * k,
-                           target_m=50.0 * k, use_map_matching=sc.use_map_matching,
+                           target_m=50.0 * k, max_locate_s=600.0 * k ** 0.4, use_map_matching=sc.use_map_matching,
                            naive_gps=sc.naive_gps, confirm_pass=sc.confirm_pass,
                            safety_m=float(sc.min_distance_m))
         # the drone gets the reference map and its home, nothing else

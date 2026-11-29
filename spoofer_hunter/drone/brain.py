@@ -647,7 +647,10 @@ class Drone:
             k = max(1.0, cfg.res / 2)
             done = a < cfg.target_m and len(self.circles) >= 2
             out = len(self.circles) >= cfg.max_circles or self.hop_to is None
-            if done or out or self.t - self.locate_t0 > cfg.max_locate_s:
+            # the time budget is checked when a circle ends (see below), never
+            # in the middle of a hop; this is only a hard safety cap
+            late = self.t - self.locate_t0 > 1.5 * cfg.max_locate_s
+            if done or out or late:
                 self._make_report()
                 self.phase = "RETURN"
                 if self.est is not None and a > 6 * cfg.target_m:
@@ -658,7 +661,10 @@ class Drone:
                 elif self.est is None:
                     self.log("No position fix after the measurement circles. Flying home", "alert")
                 else:
-                    why = "ellipse under 50 m" if done else "no more useful circle"
+                    why = ("ellipse under 50 m" if done else
+                           f"maximum of {cfg.max_circles} circles" if len(self.circles) >= cfg.max_circles else
+                           "time budget for the search used up" if getattr(self, "_out_of_time", False) or late
+                           else "no more useful circle")
                     self.log(f"Spoofer located after {len(self.circles)} circles ({why}): about "
                              f"{self.report['distance_from_home_m']} m from home, 95 % ellipse "
                              f"{a:.0f} x {b:.0f} m. Report ready, flying home", "estimate")
@@ -678,6 +684,14 @@ class Drone:
                 self._finish_circle()
                 self.mode = "hop"
                 self.hop_to = self._next_hop()
+                if self.hop_to is not None and len(self.circles) < cfg.max_circles:
+                    # only start the next circle if there is time to fly there
+                    # AND finish it: never turn back half-way
+                    need = (float(np.hypot(*(self.hop_to - self.kf.x))) / cfg.cruise_speed
+                            + 2.2 * math.pi * self.cur["r"] / cfg.cruise_speed)
+                    if self.t - self.locate_t0 + need > cfg.max_locate_s:
+                        self._out_of_time = True
+                        self.hop_to = None
                 if self.hop_to is not None and len(self.circles) < cfg.max_circles:
                     d = float(np.hypot(*(self.hop_to - self.kf.x)))
                     what = ("to listen elsewhere" if getattr(self, "_searching", False) and self.est is None
